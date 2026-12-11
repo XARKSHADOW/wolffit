@@ -147,3 +147,49 @@ Saved in the app: **20 kg adjustable set, converts to a barbell, no bench.** Pha
 **Strategic flag:** 20 kg total runs out fast for legs. Each dumbbell tops out around 10 kg including the handle. [Confident] So Phase 2 will lean on single-leg moves, higher rep ranges (up to around 15–20), and slow tempo as progression tools, not just adding weight. [Probable]
 
 **For Phase 2 I need:** the handle weight, the connector bar weight, and the plate list (e.g. 4×1.25, 4×2.5 kg). That sets the smallest weight jump the progression logic can suggest.
+
+---
+
+# Phase 2: workout features (app v2.0.0, data schema v2)
+
+## How to update
+Open WolfFit while online. Within a minute you'll see **"Update ready"**. Tap **Update**. Your Phase 1 data is kept. The upgrade adds the exercise library, your 4-day program and the detailed equipment info (data migration v1 → v2).
+
+## What changed
+| File | Change |
+|---|---|
+| `app.js` | Equipment maths, exercise library (29 no-bench moves), 4-day Upper/Lower program, program builder, Active Workout Mode, double progression, stall/deload, PRs, Busy Day Mode, rotation, history calendar, progress charts, weekly volume, body metrics, equipment editor, migration v2 |
+| `index.html` | Workout and History views are now drawn by app.js. Added a pop-up "sheet" for forms. Settings has Equipment and Workout settings |
+| `styles.css` | Styles for steppers, rest timer, calendar, charts, forms. Disabled buttons now look disabled |
+| `sw.js` | VERSION → wolffit-v2.0.0 (this is what triggers the update) |
+
+## How the key features work
+- **Weights:** the + and − buttons only step through weights your plates can actually make. Under the number it shows the plates for **each side**. For pair exercises the weight is **per dumbbell**.
+- **Progression (double progression):** stay at a weight until **every** set hits the top of the rep range (e.g. 4×12). Then the app suggests the next weight up and drops you back to the bottom of the range (e.g. 8 reps). When you're at the max your set can load, it tells you to add reps, slow the lowering, or switch to a one-arm/one-leg version.
+- **Stall + deload:** if the last 3 sessions of an exercise (changeable in Settings) are at the same weight with no extra reps, it flags a stall and suggests one weight step down with one less set for that day.
+- **PRs:** heaviest weight, most reps at a weight, and best estimated 1RM. They're checked as you log each set and listed in the finish summary.
+- **Rotation:** "next workout" is simply the day after the last one you did. Miss three days and you still get the right next session.
+- **Busy Day Mode:** only exercises marked *busy* (the 3 main compound moves per day), max 3 sets, max 60 s rest. That's about 15–20 minutes. Change which exercises count in Program → Edit.
+- **Interrupted workout:** every set is saved instantly. If a guest needs you and the app closes, reopening it goes straight back to your workout.
+- **Keep screen on:** the app keeps the screen on during a workout (Wake Lock). If you switch apps, Android releases it and the app takes it back when you return.
+- **Rest timer:** beeps and vibrates when rest ends. ⚠️ If the screen is off or you're in another app, Android may delay the alarm, so keep WolfFit on screen while resting. [Probable]
+
+## Phase 2 test checklist (on your phone)
+- [ ] Update bar appears and the update keeps your data (Settings → About shows 2.0.0 / wolffit-v2.0.0 / schema v2)
+- [ ] Settings → Equipment shows 10 kg max per dumbbell. Edit the handle weight if you've weighed it
+- [ ] Workout → Today shows **Upper A** with Start and Busy Day buttons
+- [ ] Start a workout: + and − step through 1.5 / 2.5 / 4 / 5 / 6.5 / 7.5 / 9 / 10 and show the plates per side
+- [ ] Log a set: the rest timer counts down, then beeps and vibrates at zero (check the media volume is up)
+- [ ] Screen stays on during rest
+- [ ] Swap an exercise, and skip one
+- [ ] Close the app mid-workout and reopen: you're back where you were
+- [ ] Finish: the summary shows minutes, sets, kg and PRs. Workout → Today now shows **Lower A**
+- [ ] History → Calendar shows the day highlighted. Tap it, then View
+- [ ] History → Body: log weight and waist, and the charts draw
+- [ ] Do the same exercise again the next time: "Last time" shows your numbers and the suggestion follows the rule above
+- [ ] Settings → Export works and the file includes your workout
+
+## Known limits
+- The handle and connector weights are estimates (1.5 kg and 0.5 kg). Weigh them for exact numbers.
+- "Max one dumbbell 18.5 kg" assumes every plate fits on one 35 cm handle. It may not physically fit. [Speculative]
+- The "Workout done" habit gets ticked automatically once Phase 3 adds habits.

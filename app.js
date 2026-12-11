@@ -1,58 +1,149 @@
 /* =====================================================================
-   WolfFit — app.js  (Phase 1: app shell + data layer + backup/restore)
+   WolfFit — app.js  (Phase 2: workout features on top of the Phase 1 shell)
    ---------------------------------------------------------------------
    Sections in this file:
-     1. Constants (versions, store names)
-     2. Database layer (IndexedDB open, migrations, small helpers)
-     3. UI helpers (toast, confirm dialog, download)
-     4. Navigation (bottom nav / hash router)
-     5. Storage persistence status
-     6. Export (JSON + CSV) and backup reminder
-     7. Import with validation + preview
-     8. Delete-all
-     9. Service worker registration + "update ready" bar
-    10. Startup
+     1. Constants, seed data (your equipment, exercise library, 4-day split)
+     2. Database layer (IndexedDB open, migrations, helpers)
+     3. UI helpers (toast, confirm, sheet, download, dates)
+     4. Navigation + tap handling (data-act buttons)
+     5. Equipment maths (which weights you can actually load)
+     6. Progression, stalls, deloads, personal records
+     7. Workout tab: Today / Program builder / Exercise library
+     8. Active Workout Mode (logging, rest timer, wake lock, swap/skip, finish)
+     9. History tab: Calendar / Progress charts / Weekly volume / Body metrics
+    10. Charts (drawn on <canvas>, no libraries)
+    11. Storage persistence status
+    12. Export (JSON + CSV) and backup reminder
+    13. Import with validation + preview
+    14. Delete-all
+    15. Service worker registration + "update ready" bar
+    16. Settings screen + startup
    No frameworks, no build step. Plain browser JavaScript.
    ===================================================================== */
 "use strict";
 
 /* ---------------------------------------------------------------------
-   1. CONSTANTS
+   1. CONSTANTS + SEED DATA
    --------------------------------------------------------------------- */
 
 // Shown in Settings > About. Keep in step with VERSION in sw.js.
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "2.0.0";
 
-// DATA SCHEMA VERSION. This is also the IndexedDB version number.
-// Rule: whenever a future phase changes how data is stored, bump this by 1
-// and add a matching entry in MIGRATIONS (and EXPORT_MIGRATIONS if old
-// backup files need converting). Never edit an old migration.
-const SCHEMA_VERSION = 1;
+// DATA SCHEMA VERSION = IndexedDB version number.
+// Rule: when a future phase changes how data is stored, bump this by 1 and
+// add a matching entry in MIGRATIONS (and EXPORT_MIGRATIONS for old backup
+// files). Never edit an old migration.
+const SCHEMA_VERSION = 2;
 
 const DB_NAME = "wolffit";
 
-// Every object store (think: table) and what it will hold.
-// "meta" uses key "key"; every other store uses key "id".
+// Every object store (think: table). "meta" uses key "key"; others use "id".
 const STORES = {
-  meta:        { keyPath: "key" },                           // settings, equipment, lastExportAt …
-  exercises:   { keyPath: "id" },                            // exercise library      (Phase 2)
-  programs:    { keyPath: "id" },                            // splits / days          (Phase 2)
-  sessions:    { keyPath: "id", indexes: ["date"] },         // finished workouts     (Phase 2)
-  bodyMetrics: { keyPath: "id", indexes: ["date"] },         // weight / waist         (Phase 2)
-  habits:      { keyPath: "id" },                            // habit definitions     (Phase 3)
+  meta:        { keyPath: "key" },                             // settings, equipment, rotation, activeSession …
+  exercises:   { keyPath: "id" },                              // exercise library
+  programs:    { keyPath: "id" },                              // splits / days
+  sessions:    { keyPath: "id", indexes: ["date"] },           // finished workouts
+  bodyMetrics: { keyPath: "id", indexes: ["date"] },           // weight / waist
+  habits:      { keyPath: "id" },                              // habit definitions   (Phase 3)
   habitLogs:   { keyPath: "id", indexes: ["date", "habitId"] } // daily habit entries (Phase 3)
 };
 const STORE_NAMES = Object.keys(STORES);
 
-// Your equipment, saved at first run so Phase 2 can build the exercise
-// library and weight suggestions around it. Edit later in the app.
+/* YOUR EQUIPMENT (from the box: 20 kg chrome spinlock set).
+   handleKg = one handle WITH its two collars. The box says the 20 kg total
+   includes bars and collars: 20 − 17 kg of plates = 3 kg for 2 handles + 4
+   collars ≈ 1.5 kg each. connectorKg is a guess (not on the box) — weigh it
+   and fix it in Settings > Equipment. */
 const DEFAULT_EQUIPMENT = {
-  dumbbellSetTotalKg: 20,       // whole set, all plates + handles
-  adjustable: true,             // spin-lock / plate-loaded handles
-  convertsToBarbell: true,      // connector bar turns it into a short barbell
-  bench: false,                 // no bench -> floor press, no incline work
-  smallestJumpKg: null          // unknown yet: smallest plate pair, asked in Phase 2
+  handleKg: 1.5,
+  connectorKg: 0.5,
+  plates: [ { kg: 2.5, count: 4 }, { kg: 1.25, count: 4 }, { kg: 0.5, count: 4 } ],
+  bench: false,
+  convertsToBarbell: true
 };
+
+const DEFAULT_SETTINGS = {
+  stallSessions: 3,   // flag a stall after this many sessions with no progress
+  sound: true,        // beep when rest is over
+  vibrate: true       // vibrate when rest is over / on PRs
+};
+
+// How an exercise is loaded. Weight you log means:
+//   dbPair   -> weight of ONE dumbbell (you hold two)
+//   dbSingle -> weight of the one dumbbell
+//   barbell  -> whole bar incl. plates
+//   bodyweight -> no weight, reps (or seconds) only
+const EQUIP_LABEL = { dbPair: "Dumbbells (pair)", dbSingle: "One dumbbell", barbell: "Barbell", bodyweight: "Bodyweight" };
+const MUSCLES = ["Chest", "Back", "Shoulders", "Biceps", "Triceps", "Quads", "Glutes", "Hamstrings", "Calves", "Core"];
+
+/* EXERCISE LIBRARY — chosen for: no bench, max ~10 kg per dumbbell as a
+   pair, ~20 kg barbell. Format: [id, name, muscle, equipment, compound, cues, notes] */
+const SEED_EXERCISES = [
+  ["ex-floor-press", "Dumbbell floor press", "Chest", "dbPair", true, "Lie on floor, knees bent. Elbows ~45° from body, pause when upper arms touch floor, press up.", "Bench press replacement."],
+  ["ex-bb-floor-press", "Barbell floor press", "Chest", "barbell", true, "Grip just wider than shoulders. Lower to chest height until triceps touch floor.", "Heavier option once dumbbells max out."],
+  ["ex-pushup", "Push-up", "Chest", "bodyweight", true, "Body in one straight line, chest to fist height, full lockout.", "Make harder: feet on a chair, or 3 s lowering."],
+  ["ex-floor-fly", "Floor fly", "Chest", "dbPair", false, "Slight bend in elbows, open arms until they touch floor, squeeze up.", ""],
+  ["ex-pullover", "Floor pullover", "Back", "dbSingle", false, "Hold one dumbbell with both hands over chest, lower behind head with slightly bent arms.", ""],
+  ["ex-1arm-row", "One-arm row", "Back", "dbSingle", true, "Hand and knee on a chair or sofa, back flat. Pull dumbbell to hip, not chest.", "Reps are per arm. Uses all plates on one handle = heavier than pair moves."],
+  ["ex-bo-row", "Bent-over row", "Back", "dbPair", true, "Hinge to ~45°, flat back, pull both dumbbells to lower ribs.", ""],
+  ["ex-bb-row", "Barbell bent-over row", "Back", "barbell", true, "Hinge, flat back, pull bar to belly button.", ""],
+  ["ex-ohp", "Standing overhead press", "Shoulders", "dbPair", true, "Squeeze glutes, press straight up, biceps by ears at top.", ""],
+  ["ex-arnold", "Arnold press", "Shoulders", "dbPair", true, "Start palms facing you, rotate out as you press.", ""],
+  ["ex-lateral", "Lateral raise", "Shoulders", "dbPair", false, "Lead with elbows, raise to shoulder height, slow down.", "Light weights are normal here."],
+  ["ex-rear-fly", "Rear delt fly", "Shoulders", "dbPair", false, "Hinge forward, arms slightly bent, open to the sides.", ""],
+  ["ex-curl", "Biceps curl", "Biceps", "dbPair", false, "Elbows pinned to sides, no swinging, slow lowering.", ""],
+  ["ex-hammer", "Hammer curl", "Biceps", "dbPair", false, "Palms facing each other.", ""],
+  ["ex-skull", "Floor skull crusher", "Triceps", "dbPair", false, "Lie on floor, upper arms still, lower dumbbells beside head.", ""],
+  ["ex-oh-ext", "Overhead triceps extension", "Triceps", "dbSingle", false, "One dumbbell in both hands behind head, elbows point up.", ""],
+  ["ex-goblet", "Goblet squat", "Quads", "dbSingle", true, "Hold one dumbbell at chest, sit between heels, chest up.", "Uses all plates on one handle."],
+  ["ex-bss", "Bulgarian split squat", "Quads", "dbPair", true, "Rear foot on a chair/sofa, front shin near vertical, drop back knee straight down.", "Reps are per leg. Best leg builder with light weights."],
+  ["ex-rev-lunge", "Reverse lunge", "Quads", "dbPair", true, "Step back, both knees ~90°, push through front heel.", "Reps per leg."],
+  ["ex-stepup", "Step-up", "Quads", "dbPair", true, "Sturdy chair or step, drive through the top foot, control down.", "Reps per leg."],
+  ["ex-bb-front-squat", "Barbell front squat", "Quads", "barbell", true, "Bar on front of shoulders, elbows high, sit down between heels.", ""],
+  ["ex-rdl", "Romanian deadlift", "Hamstrings", "dbPair", true, "Soft knees, push hips back, dumbbells slide down thighs, flat back.", ""],
+  ["ex-bb-rdl", "Barbell Romanian deadlift", "Hamstrings", "barbell", true, "Same as dumbbell RDL, bar close to legs.", ""],
+  ["ex-sl-rdl", "Single-leg RDL", "Hamstrings", "dbSingle", true, "Dumbbell in opposite hand to standing leg, hinge, hips square.", "Reps per leg."],
+  ["ex-hip-thrust", "Hip thrust", "Glutes", "dbSingle", true, "Upper back on sofa edge, dumbbell on hips, drive up, squeeze 1 s.", ""],
+  ["ex-glute-bridge", "Glute bridge", "Glutes", "dbSingle", false, "Back on floor, dumbbell on hips, drive through heels.", ""],
+  ["ex-calf", "Single-leg calf raise", "Calves", "dbSingle", false, "Ball of foot on a step, full stretch at bottom, pause at top.", "Reps per leg."],
+  ["ex-plank", "Plank", "Core", "bodyweight", false, "Elbows under shoulders, squeeze glutes, don't sag.", "Log SECONDS in the reps box."],
+  ["ex-deadbug", "Dead bug", "Core", "bodyweight", false, "Low back pressed into floor, opposite arm and leg extend slowly.", "Reps per side."]
+];
+
+/* YOUR 4-DAY UPPER/LOWER SPLIT. busy:true = kept in Busy Day Mode.
+   Item: [exerciseId, sets, repMin, repMax, restSec, busy] */
+const SEED_PROGRAM_DAYS = [
+  ["Upper A", [["ex-floor-press", 4, 8, 12, 90, true], ["ex-1arm-row", 4, 8, 12, 75, true], ["ex-ohp", 3, 8, 12, 90, true],
+               ["ex-floor-fly", 3, 10, 15, 60, false], ["ex-lateral", 3, 12, 20, 45, false], ["ex-curl", 2, 10, 15, 45, false], ["ex-skull", 2, 10, 15, 45, false]]],
+  ["Lower A", [["ex-goblet", 4, 10, 15, 90, true], ["ex-rdl", 4, 10, 15, 90, true], ["ex-bss", 3, 8, 12, 75, true],
+               ["ex-hip-thrust", 3, 12, 20, 60, false], ["ex-calf", 3, 12, 20, 45, false], ["ex-plank", 3, 30, 60, 45, false]]],
+  ["Upper B", [["ex-bo-row", 4, 8, 12, 90, true], ["ex-pushup", 3, 8, 20, 75, true], ["ex-arnold", 3, 8, 12, 90, true],
+               ["ex-pullover", 3, 10, 15, 60, false], ["ex-rear-fly", 3, 12, 20, 45, false], ["ex-hammer", 2, 10, 15, 45, false], ["ex-oh-ext", 2, 10, 15, 45, false]]],
+  ["Lower B", [["ex-bb-rdl", 4, 8, 12, 90, true], ["ex-rev-lunge", 3, 8, 12, 75, true], ["ex-sl-rdl", 3, 8, 12, 60, true],
+               ["ex-stepup", 3, 10, 15, 60, false], ["ex-glute-bridge", 3, 12, 20, 60, false], ["ex-deadbug", 3, 8, 12, 45, false]]]
+];
+const SEED_PROGRAM_ID = "prog-upper-lower";
+
+/** Build the seed records (used by migration 2, delete-all and old-backup import). */
+function seedRecords() {
+  const exercises = SEED_EXERCISES.map(([id, name, muscle, equipment, compound, cues, notes]) =>
+    ({ id, name, muscle, equipment, compound, cues, notes }));
+  const program = {
+    id: SEED_PROGRAM_ID,
+    name: "4-day Upper/Lower (dumbbells, no bench)",
+    days: SEED_PROGRAM_DAYS.map(([name, items], i) => ({
+      id: "day-" + (i + 1),
+      name,
+      items: items.map(([exerciseId, sets, repMin, repMax, restSec, busy]) => ({ exerciseId, sets, repMin, repMax, restSec, busy }))
+    }))
+  };
+  const meta = [
+    { key: "equipment", value: DEFAULT_EQUIPMENT },
+    { key: "settings", value: DEFAULT_SETTINGS },
+    { key: "rotation", value: { programId: SEED_PROGRAM_ID, nextIndex: 0 } }
+  ];
+  return { exercises, programs: [program], meta };
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BACKUP_REMINDER_DAYS = 7;
@@ -62,9 +153,7 @@ const BACKUP_REMINDER_DAYS = 7;
    --------------------------------------------------------------------- */
 
 /* MIGRATIONS run inside IndexedDB's "upgrade" step, in order, from the
-   version on the phone up to SCHEMA_VERSION. Example: a phone on v1
-   opening a v3 app runs MIGRATIONS[2] then MIGRATIONS[3].
-   Data already stored is kept; a migration only adds/reshapes. */
+   version on the phone up to SCHEMA_VERSION. Data already stored is kept. */
 const MIGRATIONS = {
   1(db, tx) {
     // First install: create every store + index.
@@ -74,36 +163,46 @@ const MIGRATIONS = {
     }
     const meta = tx.objectStore("meta");
     meta.put({ key: "installedAt", value: new Date().toISOString() });
-    meta.put({ key: "equipment", value: DEFAULT_EQUIPMENT });
+    meta.put({ key: "equipment", value: { dumbbellSetTotalKg: 20, adjustable: true, convertsToBarbell: true, bench: false, smallestJumpKg: null } });
+  },
+  2(db, tx) {
+    // Phase 2: add exercise library, your program, detailed equipment, settings.
+    // put() with fixed ids = safe to run on a phone that already has data.
+    const seed = seedRecords();
+    seed.exercises.forEach((r) => tx.objectStore("exercises").put(r));
+    seed.programs.forEach((r) => tx.objectStore("programs").put(r));
+    seed.meta.forEach((r) => tx.objectStore("meta").put(r));
   }
-  // 2(db, tx) { … future change goes here … }
+  // 3(db, tx) { … future change goes here … }
 };
 
-/* Same idea for BACKUP FILES: a file exported by an older version is
-   upgraded step by step before import. Each function gets the file's
-   `data` object and returns the upgraded one. */
+/* BACKUP FILES from older versions are upgraded step by step before import. */
 const EXPORT_MIGRATIONS = {
-  // 2(data) { … return data; }
+  2(data) {
+    const seed = seedRecords();
+    if (!data.exercises || !data.exercises.length) data.exercises = seed.exercises;
+    if (!data.programs || !data.programs.length) data.programs = seed.programs;
+    const meta = (data.meta || []).filter((m) => !["equipment", "settings", "rotation"].includes(m.key));
+    data.meta = meta.concat(seed.meta);
+    return data;
+  }
 };
 
 let dbPromise = null;
 
-/** Open (and if needed create/upgrade) the database. Returns a Promise<IDBDatabase>. */
+/** Open (and if needed create/upgrade) the database. Returns Promise<IDBDatabase>. */
 function openDB() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, SCHEMA_VERSION);
     req.onupgradeneeded = (e) => {
-      const db = req.result, tx = req.transaction;
-      for (let v = e.oldVersion + 1; v <= SCHEMA_VERSION; v++) {
-        if (MIGRATIONS[v]) MIGRATIONS[v](db, tx);
-      }
+      const d = req.result, tx = req.transaction;
+      for (let v = e.oldVersion + 1; v <= SCHEMA_VERSION; v++) if (MIGRATIONS[v]) MIGRATIONS[v](d, tx);
     };
     req.onsuccess = () => {
-      const db = req.result;
-      // If another tab opens a newer version, close so it can upgrade.
-      db.onversionchange = () => { db.close(); toast("App updated in another tab. Reloading…"); setTimeout(() => location.reload(), 1200); };
-      resolve(db);
+      const d = req.result;
+      d.onversionchange = () => { d.close(); toast("App updated in another tab. Reloading…"); setTimeout(() => location.reload(), 1200); };
+      resolve(d);
     };
     req.onerror = () => reject(req.error);
     req.onblocked = () => toast("Close other WolfFit tabs to finish updating.");
@@ -111,16 +210,10 @@ function openDB() {
   return dbPromise;
 }
 
-/** Wrap an IDBRequest in a Promise. */
-function reqP(r) {
-  return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
-}
-/** Resolve when a transaction finishes (or reject if it fails = nothing saved). */
-function txDone(tx) {
-  return new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error("Transaction aborted")); });
-}
+function reqP(r) { return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+function txDone(tx) { return new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error("Transaction aborted")); }); }
 
-/* Small public helpers the later phases will use. */
+/* Small helpers used everywhere. */
 const db = {
   async getAll(store)       { const d = await openDB(); return reqP(d.transaction(store).objectStore(store).getAll()); },
   async get(store, key)     { const d = await openDB(); return reqP(d.transaction(store).objectStore(store).get(key)); },
@@ -128,15 +221,14 @@ const db = {
   async put(store, value)   { const d = await openDB(); const tx = d.transaction(store, "readwrite"); tx.objectStore(store).put(value); return txDone(tx); },
   async del(store, key)     { const d = await openDB(); const tx = d.transaction(store, "readwrite"); tx.objectStore(store).delete(key); return txDone(tx); },
   async getMeta(key, fallback = null) { const r = await db.get("meta", key); return r ? r.value : fallback; },
-  async setMeta(key, value) { return db.put("meta", { key, value }); }
+  async setMeta(key, value) { return db.put("meta", { key, value }); },
+  async delMeta(key)        { return db.del("meta", key); }
 };
 
-/** Unique id for new records (works offline). */
 function newId() {
   return (crypto.randomUUID && crypto.randomUUID()) || Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 }
 
-/** Read every store into one plain object: { meta: [...], exercises: [...], ... } */
 async function dumpAll() {
   const d = await openDB();
   const tx = d.transaction(STORE_NAMES);
@@ -144,26 +236,44 @@ async function dumpAll() {
   await Promise.all(STORE_NAMES.map(async (n) => { out[n] = await reqP(tx.objectStore(n).getAll()); }));
   return out;
 }
+async function countAll() { const out = {}; for (const n of STORE_NAMES) out[n] = await db.count(n); return out; }
 
-/** Count records in every store: { meta: 3, exercises: 0, ... } */
-async function countAll() {
-  const out = {};
-  for (const n of STORE_NAMES) out[n] = await db.count(n);
-  return out;
+/* In-memory copy of the data the screens need. Reloaded after every save
+   with loadState(), so screens never show stale numbers. */
+const S = {
+  exercises: [], exById: {}, programs: [], sessions: [], metrics: [],
+  equipment: DEFAULT_EQUIPMENT, settings: DEFAULT_SETTINGS, rotation: null, active: null,
+  // UI state
+  workoutTab: "today", historyTab: "calendar", calMonth: null, calSel: null,
+  progressEx: null, volWeek: 0, editProgramId: null, draft: {}
+};
+
+async function loadState() {
+  const [ex, progs, sess, mets] = await Promise.all([db.getAll("exercises"), db.getAll("programs"), db.getAll("sessions"), db.getAll("bodyMetrics")]);
+  S.exercises = ex.sort((a, b) => a.name.localeCompare(b.name));
+  S.exById = Object.fromEntries(ex.map((e) => [e.id, e]));
+  S.programs = progs;
+  S.sessions = sess.sort((a, b) => (b.date + (b.startedAt || "")).localeCompare(a.date + (a.startedAt || ""))); // newest first
+  S.metrics = mets.sort((a, b) => a.date.localeCompare(b.date));                                               // oldest first
+  S.equipment = { ...DEFAULT_EQUIPMENT, ...(await db.getMeta("equipment", {})) };
+  if (!Array.isArray(S.equipment.plates)) S.equipment = DEFAULT_EQUIPMENT;
+  S.settings = { ...DEFAULT_SETTINGS, ...(await db.getMeta("settings", {})) };
+  S.rotation = await db.getMeta("rotation", null);
+  S.active = await db.getMeta("activeSession", null);
 }
+
+const activeProgram = () => S.programs.find((p) => S.rotation && p.id === S.rotation.programId) || S.programs[0] || null;
 
 /* ---------------------------------------------------------------------
    3. UI HELPERS
    --------------------------------------------------------------------- */
 const $ = (sel) => document.querySelector(sel);
 
-/** HTML-escape text before putting it into innerHTML (protects against odd file content). */
 function esc(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
 let toastTimer;
-/** Show a short message at the bottom of the screen. */
 function toast(msg, ms = 2600) {
   const t = $("#toast");
   t.textContent = msg;
@@ -172,8 +282,7 @@ function toast(msg, ms = 2600) {
   toastTimer = setTimeout(() => t.classList.remove("show"), ms);
 }
 
-/** In-app confirm dialog. Resolves true if the user tapped the OK button.
- *  Usage: if (await confirmDialog({ title, text, okText })) { … } */
+/** In-app confirm dialog. Resolves true if the user tapped OK. */
 function confirmDialog({ title = "Are you sure?", text = "", okText = "Delete", danger = true } = {}) {
   const dlg = $("#confirm-dialog");
   $("#confirm-title").textContent = title;
@@ -188,7 +297,10 @@ function confirmDialog({ title = "Are you sure?", text = "", okText = "Delete", 
   });
 }
 
-/** Save a Blob to the phone's Downloads folder. */
+/** Reusable pop-up sheet for forms/pickers. html = inner content. */
+function openSheet(html) { $("#sheet-body").innerHTML = html; const d = $("#sheet"); if (!d.open) d.showModal(); d.scrollTop = 0; }
+function closeSheet() { const d = $("#sheet"); if (d.open) d.close(); }
+
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -197,50 +309,1016 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-/** Local date as YYYY-MM-DD (used in file names). */
-function today() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
+/* Dates. All workout dates are stored as local "YYYY-MM-DD" strings. */
+function ymd(d = new Date()) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+const today = () => ymd();
+function parseYmd(s) { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); }
+function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+function weekStart(d) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); const wd = (x.getDay() + 6) % 7; return addDays(x, -wd); } // Monday
+function fmtDate(iso) { if (!iso) return "never"; return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); }
+function fmtDay(s) { return parseYmd(s).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }); }
+function fmtKg(w) { return w === null || w === undefined ? "" : String(+(+w).toFixed(2)); }
+function mmss(sec) { sec = Math.max(0, Math.round(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; }
+const round2 = (x) => Math.round(x * 100) / 100;
 
-function fmtDate(iso) {
-  if (!iso) return "never";
-  return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
-
-/** Render rows of [label, value, cssClass] into a .kv grid. */
 function renderKV(el, rows) {
   el.innerHTML = rows.map(([k, v, cls]) => `<span class="k">${esc(k)}</span><span class="v ${cls || ""}">${esc(v)}</span>`).join("");
 }
 
 /* ---------------------------------------------------------------------
-   4. NAVIGATION — the URL hash decides which view is visible
+   4. NAVIGATION + TAP HANDLING
    --------------------------------------------------------------------- */
 const VIEWS = ["home", "workout", "habits", "history", "settings"];
+let currentView = "home";
 
 function showView() {
   const name = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "home";
+  currentView = name;
   for (const v of VIEWS) $("#view-" + v).hidden = v !== name;
   document.querySelectorAll(".bottomnav a").forEach((a) => a.classList.toggle("active", a.dataset.view === name));
-  $("#view-title").textContent = $("#view-" + name).dataset.title;
+  $("#view-title").textContent = name === "workout" && S.active ? "Workout · live" : $("#view-" + name).dataset.title;
   window.scrollTo(0, 0);
-  if (name === "settings") refreshSettings();
-  if (name === "home") refreshHome();
+  renderCurrent();
+}
+
+function renderCurrent() {
+  if (currentView === "home") renderHome();
+  if (currentView === "workout") renderWorkout();
+  if (currentView === "history") renderHistory();
+  if (currentView === "settings") refreshSettings();
+}
+
+/* Every tappable element with data-act="name" calls ACT.name(dataset, element).
+   This keeps all the button wiring in one place. */
+const ACT = {};
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-act]");
+  if (!el || el.disabled) return;
+  const fn = ACT[el.dataset.act];
+  if (fn) { e.preventDefault(); Promise.resolve(fn(el.dataset, el)).catch((err) => { console.error(err); toast("Error: " + err.message, 5000); }); }
+});
+ACT.go = (d) => { location.hash = d.arg; };
+ACT.closeSheet = () => closeSheet();
+
+/* ---------------------------------------------------------------------
+   5. EQUIPMENT MATHS
+   --------------------------------------------------------------------- */
+
+/** Every weight you can actually build for this kind of exercise.
+ *  dbPair: both dumbbells loaded the same, so each plate type is split over
+ *  4 sleeves (2 dumbbells × 2 sides). dbSingle/barbell: 2 sleeves. */
+function loadOptions(equip, eq = S.equipment) {
+  if (equip === "bodyweight") return [];
+  const sleeves = equip === "dbPair" ? 4 : 2;
+  const base = equip === "barbell" ? eq.handleKg * 2 + eq.connectorKg : eq.handleKg;
+  let sums = [0];
+  for (const p of eq.plates) {
+    const max = Math.floor(p.count / sleeves);
+    const next = [];
+    for (const s of sums) for (let n = 0; n <= max; n++) next.push(round2(s + n * p.kg));
+    sums = next;
+  }
+  return [...new Set(sums.map((s) => round2(base + 2 * s)))].sort((a, b) => a - b);
+}
+
+/** Plates to put on EACH SIDE to make `weight` (fewest plates). Returns text. */
+function platesFor(weight, equip, eq = S.equipment) {
+  if (equip === "bodyweight" || weight == null) return "";
+  const sleeves = equip === "dbPair" ? 4 : 2;
+  const base = equip === "barbell" ? eq.handleKg * 2 + eq.connectorKg : eq.handleKg;
+  const perSide = round2((weight - base) / 2);
+  if (perSide < 0) return "";
+  if (perSide === 0) return equip === "barbell" ? "Empty bar" : "Empty handle";
+  let best = null;
+  (function walk(i, sum, used) {
+    if (sum > perSide + 1e-9) return;
+    if (i === eq.plates.length) {
+      if (Math.abs(sum - perSide) < 1e-9 && (!best || used.length < best.length)) best = used.slice();
+      return;
+    }
+    const p = eq.plates[i], max = Math.floor(p.count / sleeves);
+    for (let n = 0; n <= max; n++) walk(i + 1, round2(sum + n * p.kg), used.concat(Array(n).fill(p.kg)));
+  })(0, 0, []);
+  return best ? "Each side: " + best.map(fmtKg).join(" + ") : "Can't build exactly — check Equipment";
+}
+
+function equipSummary(eq = S.equipment) {
+  const plates = eq.plates.map((p) => `${p.count}×${fmtKg(p.kg)}`).join(", ");
+  const pair = loadOptions("dbPair", eq), single = loadOptions("dbSingle", eq), bar = loadOptions("barbell", eq);
+  return { plates, pairMax: pair[pair.length - 1], singleMax: single[single.length - 1], barMax: bar[bar.length - 1], pair };
 }
 
 /* ---------------------------------------------------------------------
-   5. STORAGE PERSISTENCE
+   6. PROGRESSION, STALLS, DELOADS, PRs
    --------------------------------------------------------------------- */
-let persistState = "unknown";   // "granted" | "denied" | "unsupported"
 
-/** Ask the browser to keep our data even when storage runs low. */
+/** All past entries for one exercise, newest first: [{date, sets:[{weight,reps,rpe}]}] */
+function historyFor(exId) {
+  const out = [];
+  for (const s of S.sessions) for (const e of s.exercises || []) {
+    if (e.exerciseId === exId && e.sets && e.sets.length) out.push({ date: s.date, sets: e.sets });
+  }
+  return out;
+}
+
+const e1rm = (w, r) => (w > 0 && r > 0 ? w * (1 + Math.min(r, 15) / 30) : 0);   // Epley estimate
+const workingWeight = (sets) => Math.max(0, ...sets.map((s) => s.weight || 0));
+const workScore = (sets) => { const w = workingWeight(sets); return sets.filter((s) => (s.weight || 0) === w).reduce((t, s) => t + (s.reps || 0), 0); };
+
+/** Double progression: work inside a rep range (e.g. 8–12). When EVERY
+ *  target set reaches the top of the range, go up one loadable step and
+ *  restart at the bottom of the range. Otherwise keep the weight and add reps.
+ *  Returns { weight, reps, note, stall, deloadTo, maxed } */
+function suggest(item, ex) {
+  const hist = historyFor(ex.id);
+  const bw = ex.equipment === "bodyweight";
+  const loads = loadOptions(ex.equipment);
+  if (!hist.length) {
+    const start = bw ? null : (loads[Math.min(2, loads.length - 1)] ?? null);
+    return { weight: start, reps: item.repMin, note: bw ? "First time: find your level." : `First time: pick a weight you could lift about ${item.repMax + 2} times.` };
+  }
+  const last = hist[0].sets;
+  const w = workingWeight(last);
+  const work = last.filter((s) => (s.weight || 0) === w);
+  const allTop = work.length >= item.sets && work.slice(0, item.sets).every((s) => s.reps >= item.repMax);
+  let res;
+  if (allTop && !bw) {
+    const up = loads.find((x) => x > w + 1e-9);
+    res = up
+      ? { weight: up, reps: item.repMin, note: `All sets hit ${item.repMax} last time → go up to ${fmtKg(up)} kg, aim for ${item.repMin}+ reps.`, up: true }
+      : { weight: w, reps: item.repMax + 2, maxed: true, note: "Max load for this setup. Progress by: +2 reps, 3-second lowering, pauses, or switch to the one-arm/one-leg version." };
+  } else if (allTop && bw) {
+    res = { weight: null, reps: item.repMax + 1, note: "Top of range reached. Add reps, slow the lowering to 3 s, or use a harder variation." };
+  } else {
+    const minReps = Math.min(...work.map((s) => s.reps || 0));
+    res = { weight: bw ? null : w, reps: Math.min(item.repMax, minReps + 1), note: `Same weight. Beat last time: add 1 rep to your weakest set.` };
+  }
+  // Stall check: last N sessions at the same weight with no more total reps.
+  const n = S.settings.stallSessions;
+  if (hist.length >= n) {
+    const recent = hist.slice(0, n);
+    const sameW = recent.every((h) => workingWeight(h.sets) === w);
+    if (sameW && workScore(recent[0].sets) <= workScore(recent[n - 1].sets)) {
+      res.stall = true;
+      const down = [...loads].reverse().find((x) => x < w - 1e-9);
+      res.deloadTo = bw ? null : (down ?? w);
+      res.note = bw
+        ? `Stalled for ${n} sessions. Deload: do 2 sets instead of ${item.sets} this time, then build back up.`
+        : `Stalled for ${n} sessions. Deload: use ${fmtKg(res.deloadTo)} kg and only ${Math.max(2, item.sets - 1)} sets today, then build back up. Check sleep and food too.`;
+      res.weight = res.deloadTo;
+    }
+  }
+  return res;
+}
+
+/** Best numbers so far for one exercise (history + sets already done today). */
+function bestsFor(exId, extraSets = []) {
+  const b = { weight: 0, e1rm: 0, repsAt: {}, reps: 0 };
+  const all = historyFor(exId).flatMap((h) => h.sets).concat(extraSets);
+  for (const s of all) {
+    const w = s.weight || 0;
+    b.weight = Math.max(b.weight, w);
+    b.e1rm = Math.max(b.e1rm, e1rm(w, s.reps));
+    b.repsAt[w] = Math.max(b.repsAt[w] || 0, s.reps || 0);
+    b.reps = Math.max(b.reps, s.reps || 0);
+  }
+  b.count = all.length;
+  return b;
+}
+
+/** Which PRs does this set beat? Returns list of short strings. */
+function checkPRs(set, ex, earlierToday) {
+  const b = bestsFor(ex.id, earlierToday);
+  if (!b.count) return [];            // first ever set isn't a "record"
+  const prs = [];
+  const w = set.weight || 0;
+  if (ex.equipment === "bodyweight") {
+    if (set.reps > b.reps) prs.push(`Most reps: ${set.reps}`);
+    return prs;
+  }
+  if (w > b.weight) prs.push(`Heaviest: ${fmtKg(w)} kg`);
+  else if (b.repsAt[w] !== undefined && set.reps > b.repsAt[w]) prs.push(`Most reps at ${fmtKg(w)} kg: ${set.reps}`);
+  const est = e1rm(w, set.reps);
+  if (est > b.e1rm + 0.01) prs.push(`Best est. 1RM: ${fmtKg(round2(est))} kg`);
+  return prs;
+}
+
+/* ---------------------------------------------------------------------
+   7. WORKOUT TAB (Today / Program / Library)
+   --------------------------------------------------------------------- */
+
+function nextDay() {
+  const p = activeProgram();
+  if (!p || !p.days.length) return null;
+  const i = ((S.rotation && S.rotation.nextIndex) || 0) % p.days.length;
+  return { program: p, day: p.days[i], index: i };
+}
+
+function dayMinutes(day, busy) {
+  const items = busyItems(day, busy);
+  // ~40 s per set + rest between sets
+  return Math.round(items.reduce((t, it) => t + it.sets * (40 + it.restSec), 0) / 60);
+}
+
+/** Busy Day Mode: only the items marked busy (or first 3), max 3 sets, max 60 s rest. */
+function busyItems(day, busy) {
+  if (!busy) return day.items;
+  let items = day.items.filter((i) => i.busy);
+  if (!items.length) items = day.items.slice(0, 3);
+  return items.map((i) => ({ ...i, sets: Math.min(i.sets, 3), restSec: Math.min(i.restSec, 60) }));
+}
+
+function renderWorkout() {
+  const el = $("#view-workout");
+  if (S.active) { renderActive(); return; }
+  const tabs = [["today", "Today"], ["program", "Program"], ["library", "Library"]];
+  let html = `<div class="seg">${tabs.map(([k, l]) => `<button data-act="wTab" data-arg="${k}" class="${S.workoutTab === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
+  if (S.workoutTab === "today") html += todayHTML();
+  if (S.workoutTab === "program") html += programHTML();
+  if (S.workoutTab === "library") html += libraryHTML();
+  el.innerHTML = html;
+}
+ACT.wTab = (d) => { S.workoutTab = d.arg; renderWorkout(); };
+
+function todayHTML() {
+  const n = nextDay();
+  if (!n) return `<div class="card"><p>No program yet. Create one in the Program tab.</p></div>`;
+  const { program, day, index } = n;
+  const lastSession = S.sessions[0];
+  const items = day.items.map((it) => {
+    const ex = S.exById[it.exerciseId];
+    if (!ex) return "";
+    return `<li><div class="grow"><div class="title">${esc(ex.name)} ${it.busy ? '<span class="tag acc">busy</span>' : ""}</div>
+      <div class="sub">${it.sets} × ${it.repMin}–${it.repMax} · rest ${it.restSec}s</div></div></li>`;
+  }).join("");
+  const others = program.days.map((d, i) => `<option value="${i}" ${i === index ? "selected" : ""}>${esc(d.name)}</option>`).join("");
+  return `
+    <div class="card">
+      <div class="muted small">Next in rotation · ${esc(program.name)}</div>
+      <h2 style="font-size:1.4rem">${esc(day.name)}</h2>
+      ${lastSession ? `<p class="muted small">Last workout: ${esc(lastSession.dayName)} on ${fmtDay(lastSession.date)}</p>` : `<p class="muted small">No workouts logged yet.</p>`}
+      <button class="btn btn-primary btn-block btn-xl" data-act="startWorkout" data-arg="full">Start ${esc(day.name)} (~${dayMinutes(day, false)} min)</button>
+      <button class="btn btn-block" data-act="startWorkout" data-arg="busy">Busy Day Mode (~${dayMinutes(day, true)} min)</button>
+      <label class="f"><span>Or do a different day (rotation continues from there)</span>
+        <select id="pick-day">${others}</select></label>
+    </div>
+    <div class="card"><h2>Plan</h2><ul class="list">${items}</ul></div>`;
+}
+
+ACT.startWorkout = async (d) => {
+  const n = nextDay();
+  const sel = $("#pick-day");
+  const index = sel ? +sel.value : n.index;
+  const day = n.program.days[index];
+  const busy = d.arg === "busy";
+  const items = busyItems(day, busy);
+  const s = {
+    id: newId(), programId: n.program.id, dayId: day.id, dayIndex: index, dayName: day.name, busy,
+    date: today(), startedAt: new Date().toISOString(), current: 0,
+    exercises: items.filter((it) => S.exById[it.exerciseId]).map((it) => {
+      const ex = S.exById[it.exerciseId];
+      return { exerciseId: ex.id, name: ex.name, muscle: ex.muscle, equipment: ex.equipment,
+               sets: it.sets, repMin: it.repMin, repMax: it.repMax, restSec: it.restSec, logged: [], skipped: false };
+    })
+  };
+  S.active = s; S.draft = {};
+  await db.setMeta("activeSession", s);
+  unlockAudio();
+  keepAwake(true);
+  location.hash = "workout";
+  showView();
+};
+
+/* ---------- Program builder ---------- */
+function programHTML() {
+  const p = S.programs.find((x) => x.id === S.editProgramId) || activeProgram();
+  if (!p) return `<div class="card"><button class="btn btn-primary btn-block" data-act="newProgram">Create a program</button></div>`;
+  S.editProgramId = p.id;
+  const isActive = activeProgram() && activeProgram().id === p.id;
+  const progOpts = S.programs.map((x) => `<option value="${x.id}" ${x.id === p.id ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+  const days = p.days.map((day, di) => `
+    <div class="card">
+      <div class="row"><h2 class="grow">${esc(day.name)}</h2>
+        <button class="btn btn-sm btn-ghost" data-act="renameDay" data-arg="${di}">Rename</button>
+        <button class="btn btn-sm btn-ghost" data-act="delDay" data-arg="${di}">✕</button></div>
+      <ul class="list">${day.items.map((it, ii) => {
+        const ex = S.exById[it.exerciseId];
+        return `<li><div class="grow"><div class="title">${esc(ex ? ex.name : "(deleted exercise)")} ${it.busy ? '<span class="tag acc">busy</span>' : ""}</div>
+          <div class="sub">${it.sets} × ${it.repMin}–${it.repMax} · rest ${it.restSec}s</div></div>
+          <button class="btn btn-sm btn-ghost" data-act="moveItem" data-arg="${di},${ii},-1" ${ii === 0 ? "disabled" : ""}>↑</button>
+          <button class="btn btn-sm btn-ghost" data-act="editItem" data-arg="${di},${ii}">Edit</button></li>`;
+      }).join("")}</ul>
+      <button class="btn btn-block" data-act="addItem" data-arg="${di}">+ Add exercise</button>
+    </div>`).join("");
+  return `
+    <div class="card">
+      <label class="f"><span>Program</span><select id="prog-pick" data-change="pickProgram">${progOpts}</select></label>
+      ${isActive ? '<span class="tag ok">Active program</span>' : `<button class="btn btn-block btn-primary" data-act="activateProgram">Make this the active program</button>`}
+      <div class="grid2">
+        <button class="btn" data-act="renameProgram">Rename</button>
+        <button class="btn" data-act="newProgram">New / copy</button>
+      </div>
+      ${S.programs.length > 1 ? `<button class="btn btn-block btn-ghost" data-act="delProgram">Delete this program</button>` : ""}
+    </div>
+    ${days}
+    <button class="btn btn-block" data-act="addDay">+ Add day</button>`;
+}
+
+async function saveProgram(p) { await db.put("programs", p); await loadState(); renderWorkout(); }
+const editingProgram = () => S.programs.find((x) => x.id === S.editProgramId);
+
+document.addEventListener("change", (e) => {
+  if (e.target.id === "prog-pick") { S.editProgramId = e.target.value; renderWorkout(); }
+  if (e.target.id === "hist-ex") { S.progressEx = e.target.value; renderHistory(); }
+});
+
+ACT.activateProgram = async () => {
+  await db.setMeta("rotation", { programId: S.editProgramId, nextIndex: 0 });
+  await loadState(); renderWorkout(); toast("Active program changed");
+};
+
+function textSheet(title, label, value, act, arg = "") {
+  openSheet(`<h2>${esc(title)}</h2>
+    <label class="f"><span>${esc(label)}</span><input type="text" id="sheet-text" value="${esc(value)}" maxlength="60"></label>
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button>
+    <button class="btn btn-primary" data-act="${act}" data-arg="${esc(arg)}">Save</button></div>`);
+}
+const sheetText = () => ($("#sheet-text").value || "").trim();
+
+ACT.renameProgram = () => textSheet("Rename program", "Name", editingProgram().name, "saveProgramName");
+ACT.saveProgramName = async () => { const p = editingProgram(); if (!sheetText()) return; p.name = sheetText(); closeSheet(); await saveProgram(p); };
+
+ACT.newProgram = () => openSheet(`<h2>New program</h2>
+  <label class="f"><span>Name</span><input type="text" id="sheet-text" value="My program" maxlength="60"></label>
+  <label class="chk"><input type="checkbox" id="np-copy" checked> Copy days from the current program</label>
+  <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="createProgram">Create</button></div>`);
+ACT.createProgram = async () => {
+  const src = editingProgram();
+  const copy = $("#np-copy").checked && src;
+  const p = { id: newId(), name: sheetText() || "My program",
+    days: copy ? JSON.parse(JSON.stringify(src.days)).map((d) => ({ ...d, id: newId() })) : [{ id: newId(), name: "Day 1", items: [] }] };
+  S.editProgramId = p.id; closeSheet(); await saveProgram(p);
+};
+ACT.delProgram = async () => {
+  const p = editingProgram();
+  if (!(await confirmDialog({ title: "Delete program?", text: `"${p.name}" will be deleted. Your logged workouts are kept.` }))) return;
+  await db.del("programs", p.id);
+  if (S.rotation && S.rotation.programId === p.id) {
+    const other = S.programs.find((x) => x.id !== p.id);
+    await db.setMeta("rotation", { programId: other ? other.id : null, nextIndex: 0 });
+  }
+  S.editProgramId = null; await loadState(); renderWorkout();
+};
+ACT.addDay = async () => { const p = editingProgram(); p.days.push({ id: newId(), name: "Day " + (p.days.length + 1), items: [] }); await saveProgram(p); };
+ACT.renameDay = (d) => textSheet("Rename day", "Name", editingProgram().days[+d.arg].name, "saveDayName", d.arg);
+ACT.saveDayName = async (d) => { const p = editingProgram(); if (!sheetText()) return; p.days[+d.arg].name = sheetText(); closeSheet(); await saveProgram(p); };
+ACT.delDay = async (d) => {
+  const p = editingProgram(); const day = p.days[+d.arg];
+  if (!(await confirmDialog({ title: "Delete day?", text: `"${day.name}" and its exercise list will be removed from this program.` }))) return;
+  p.days.splice(+d.arg, 1);
+  if (S.rotation && S.rotation.programId === p.id) await db.setMeta("rotation", { ...S.rotation, nextIndex: 0 });
+  await saveProgram(p);
+};
+ACT.moveItem = async (d) => {
+  const [di, ii, dir] = d.arg.split(",").map(Number); const p = editingProgram(); const items = p.days[di].items;
+  const j = ii + dir; if (j < 0 || j >= items.length) return;
+  [items[ii], items[j]] = [items[j], items[ii]]; await saveProgram(p);
+};
+
+/** Exercise picker (used for "add to day" and "swap during workout"). */
+function pickerHTML(title, act, arg, preferMuscle) {
+  const groups = MUSCLES.map((m) => {
+    const list = S.exercises.filter((e) => e.muscle === m);
+    if (!list.length) return "";
+    return `<h3>${m}${m === preferMuscle ? " · same muscle" : ""}</h3><ul class="list">${list.map((e) =>
+      `<li data-name="${esc(e.name.toLowerCase())}"><div class="grow"><div class="title">${esc(e.name)}</div><div class="sub">${EQUIP_LABEL[e.equipment]}</div></div>
+       <button class="btn btn-sm btn-primary" data-act="${act}" data-arg="${esc(arg)}|${e.id}">Pick</button></li>`).join("")}</ul>`;
+  });
+  if (preferMuscle) { const i = MUSCLES.indexOf(preferMuscle); const [g] = groups.splice(i, 1); groups.unshift(g); }
+  return `<h2>${esc(title)}</h2>
+    <input type="search" id="pick-search" placeholder="Search…" oninput="filterPicker(this.value)">
+    <div id="pick-list">${groups.join("")}</div>
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><span></span></div>`;
+}
+window.filterPicker = (q) => {
+  q = q.toLowerCase();
+  document.querySelectorAll("#pick-list li").forEach((li) => { li.hidden = q && !li.dataset.name.includes(q); });
+};
+
+ACT.addItem = (d) => openSheet(pickerHTML("Add exercise", "addItemPick", d.arg));
+ACT.addItemPick = async (d) => {
+  const [di, exId] = d.arg.split("|"); const p = editingProgram();
+  const ex = S.exById[exId];
+  p.days[+di].items.push({ exerciseId: exId, sets: 3, repMin: 8, repMax: 12, restSec: ex.compound ? 90 : 60, busy: false });
+  closeSheet(); await saveProgram(p);
+};
+
+ACT.editItem = (d) => {
+  const [di, ii] = d.arg.split(",").map(Number); const it = editingProgram().days[di].items[ii];
+  const ex = S.exById[it.exerciseId];
+  openSheet(`<h2>${esc(ex ? ex.name : "Exercise")}</h2>
+    <div class="grid3">
+      <label class="f"><span>Sets</span><input type="number" id="it-sets" min="1" max="10" value="${it.sets}" inputmode="numeric"></label>
+      <label class="f"><span>Min reps</span><input type="number" id="it-min" min="1" max="100" value="${it.repMin}" inputmode="numeric"></label>
+      <label class="f"><span>Max reps</span><input type="number" id="it-max" min="1" max="100" value="${it.repMax}" inputmode="numeric"></label>
+    </div>
+    <label class="f"><span>Rest between sets (seconds)</span><input type="number" id="it-rest" min="0" max="600" step="15" value="${it.restSec}" inputmode="numeric"></label>
+    <label class="chk"><input type="checkbox" id="it-busy" ${it.busy ? "checked" : ""}> Keep in Busy Day Mode</label>
+    <button class="btn btn-block btn-ghost" data-act="removeItem" data-arg="${di},${ii}">Remove from day</button>
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="saveItem" data-arg="${di},${ii}">Save</button></div>`);
+};
+ACT.saveItem = async (d) => {
+  const [di, ii] = d.arg.split(",").map(Number); const p = editingProgram(); const it = p.days[di].items[ii];
+  const num = (id, lo, hi, def) => { const v = parseInt($(id).value, 10); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def; };
+  it.sets = num("#it-sets", 1, 10, it.sets);
+  it.repMin = num("#it-min", 1, 100, it.repMin);
+  it.repMax = Math.max(it.repMin, num("#it-max", 1, 100, it.repMax));
+  it.restSec = num("#it-rest", 0, 600, it.restSec);
+  it.busy = $("#it-busy").checked;
+  closeSheet(); await saveProgram(p);
+};
+ACT.removeItem = async (d) => {
+  const [di, ii] = d.arg.split(",").map(Number);
+  closeSheet();
+  if (!(await confirmDialog({ title: "Remove exercise?", text: "It will be removed from this day. Logged history is kept.", okText: "Remove" }))) return;
+  const p = editingProgram(); p.days[di].items.splice(ii, 1); await saveProgram(p);
+};
+
+/* ---------- Exercise library ---------- */
+function libraryHTML() {
+  return `<button class="btn btn-primary btn-block" data-act="editExercise" data-arg="">+ New exercise</button>` +
+    MUSCLES.map((m) => {
+      const list = S.exercises.filter((e) => e.muscle === m);
+      if (!list.length) return "";
+      return `<h3>${m}</h3><div class="card"><ul class="list">${list.map((e) =>
+        `<li><div class="grow"><div class="title">${esc(e.name)}</div><div class="sub">${EQUIP_LABEL[e.equipment]}${e.compound ? " · compound" : ""}</div></div>
+         <button class="btn btn-sm btn-ghost" data-act="editExercise" data-arg="${e.id}">Edit</button></li>`).join("")}</ul></div>`;
+    }).join("");
+}
+
+ACT.editExercise = (d) => {
+  const e = S.exById[d.arg] || { id: "", name: "", muscle: "Chest", equipment: "dbPair", compound: false, cues: "", notes: "" };
+  const opt = (arr, cur, labels) => arr.map((v) => `<option value="${v}" ${v === cur ? "selected" : ""}>${labels ? labels[v] : v}</option>`).join("");
+  openSheet(`<h2>${e.id ? "Edit exercise" : "New exercise"}</h2>
+    <label class="f"><span>Name</span><input type="text" id="ex-name" value="${esc(e.name)}" maxlength="60"></label>
+    <div class="grid2">
+      <label class="f"><span>Muscle group</span><select id="ex-muscle">${opt(MUSCLES, e.muscle)}</select></label>
+      <label class="f"><span>Equipment</span><select id="ex-equip">${opt(Object.keys(EQUIP_LABEL), e.equipment, EQUIP_LABEL)}</select></label>
+    </div>
+    <label class="chk"><input type="checkbox" id="ex-compound" ${e.compound ? "checked" : ""}> Compound (multi-joint) move</label>
+    <label class="f"><span>Form cues</span><textarea id="ex-cues">${esc(e.cues)}</textarea></label>
+    <label class="f"><span>Notes</span><textarea id="ex-notes">${esc(e.notes)}</textarea></label>
+    ${e.id ? `<button class="btn btn-block btn-ghost" data-act="delExercise" data-arg="${e.id}">Delete exercise</button>` : ""}
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="saveExercise" data-arg="${e.id}">Save</button></div>`);
+};
+ACT.saveExercise = async (d) => {
+  const name = $("#ex-name").value.trim();
+  if (!name) { toast("Give it a name"); return; }
+  const rec = { id: d.arg || newId(), name, muscle: $("#ex-muscle").value, equipment: $("#ex-equip").value,
+    compound: $("#ex-compound").checked, cues: $("#ex-cues").value.trim(), notes: $("#ex-notes").value.trim() };
+  await db.put("exercises", rec); closeSheet(); await loadState(); renderWorkout(); toast("Saved");
+};
+ACT.delExercise = async (d) => {
+  const used = S.programs.some((p) => p.days.some((day) => day.items.some((i) => i.exerciseId === d.arg)));
+  closeSheet();
+  if (!(await confirmDialog({ title: "Delete exercise?", text: (used ? "It's used in a program and will be removed from those days. " : "") + "Logged history is kept." }))) return;
+  for (const p of S.programs) {
+    let changed = false;
+    p.days.forEach((day) => { const n = day.items.length; day.items = day.items.filter((i) => i.exerciseId !== d.arg); changed = changed || n !== day.items.length; });
+    if (changed) await db.put("programs", p);
+  }
+  await db.del("exercises", d.arg); await loadState(); renderWorkout();
+};
+
+/* ---------------------------------------------------------------------
+   8. ACTIVE WORKOUT MODE
+   --------------------------------------------------------------------- */
+let elapsedTimer = null;
+
+function curEx() { return S.active.exercises[S.active.current]; }
+
+/** The numbers in the weight/reps steppers for the current exercise. */
+function draftFor(idx) {
+  if (!S.draft[idx]) {
+    const e = S.active.exercises[idx];
+    const ex = S.exById[e.exerciseId] || { id: e.exerciseId, equipment: e.equipment };
+    const sug = suggest(e, ex);
+    const lastLogged = e.logged[e.logged.length - 1];
+    S.draft[idx] = { weight: lastLogged ? lastLogged.weight : sug.weight, reps: lastLogged ? lastLogged.reps : sug.reps, rpe: "" };
+  }
+  return S.draft[idx];
+}
+
+function renderActive() {
+  const s = S.active;
+  const e = curEx();
+  const ex = S.exById[e.exerciseId] || { id: e.exerciseId, name: e.name, equipment: e.equipment, cues: "", notes: "" };
+  const bw = e.equipment === "bodyweight";
+  const sug = suggest(e, ex);
+  const hist = historyFor(e.exerciseId);
+  const dr = draftFor(s.current);
+  const loads = loadOptions(e.equipment);
+  const doneSets = e.logged.length;
+  const chips = s.exercises.map((x, i) => {
+    const cls = [i === s.current ? "on" : "", x.logged.length >= x.sets ? "done" : "", x.skipped ? "skip" : ""].join(" ");
+    return `<button class="${cls}" data-act="goEx" data-arg="${i}">${i + 1}. ${esc(x.name.split(" ").slice(-2).join(" "))}${x.logged.length >= x.sets ? " ✓" : ""}</button>`;
+  }).join("");
+  const lastTxt = hist.length
+    ? `<b>Last time</b> (${fmtDay(hist[0].date)}): ${hist[0].sets.map((st) => (bw ? "" : fmtKg(st.weight) + "×") + st.reps).join(", ")}`
+    : "<b>Last time:</b> never done — this session sets your baseline.";
+  const logged = e.logged.map((st, i) => `<div class="s"><span>Set ${i + 1}: <b>${bw ? "" : fmtKg(st.weight) + " kg × "}${st.reps}</b>${st.rpe ? ` · RPE ${st.rpe}` : ""}
+    ${st.pr && st.pr.length ? `<span class="pr"> 🏆 ${esc(st.pr[0])}</span>` : ""}</span>
+    <button class="btn btn-sm btn-ghost" data-act="delSet" data-arg="${i}">✕</button></div>`).join("");
+  const unitNote = e.equipment === "dbPair" ? "per dumbbell" : e.equipment === "barbell" ? "whole bar" : "kg";
+
+  $("#view-workout").innerHTML = `
+    <div class="wo-head"><div><b>${esc(s.dayName)}</b>${s.busy ? ' <span class="tag acc">Busy Day</span>' : ""}</div>
+      <div class="elapsed" id="elapsed">0:00</div></div>
+    <div class="chips">${chips}</div>
+    <div class="card">
+      <div class="muted small">${esc(e.muscle)} · ${EQUIP_LABEL[e.equipment]} · exercise ${s.current + 1} of ${s.exercises.length}</div>
+      <h2 class="ex-name">${esc(e.name)}</h2>
+      <div class="muted small">Target: ${e.sets} sets × ${e.repMin}–${e.repMax} reps · rest ${e.restSec}s · done ${doneSets}/${e.sets}</div>
+      <div class="lasttime">${lastTxt}</div>
+      <div class="suggest ${sug.stall ? "stall" : ""}">${sug.stall ? "⚠️ " : "→ "}${esc(sug.note)}</div>
+      ${ex.cues ? `<details><summary class="muted small">Form cues</summary><p class="small">${esc(ex.cues)}</p>${ex.notes ? `<p class="small muted">${esc(ex.notes)}</p>` : ""}</details>` : ""}
+      <div class="setlog">${logged}</div>
+
+      ${bw ? "" : `
+      <div class="stepper">
+        <button class="btn" data-act="stepW" data-arg="-1">−</button>
+        <div class="val"><b id="d-w">${fmtKg(dr.weight)}</b><small>kg ${unitNote}</small></div>
+        <button class="btn" data-act="stepW" data-arg="1">+</button>
+      </div>
+      <div class="plates" id="d-plates">${esc(platesFor(dr.weight, e.equipment))}</div>`}
+      <div class="stepper">
+        <button class="btn" data-act="stepR" data-arg="-1">−</button>
+        <div class="val"><b id="d-r">${dr.reps}</b><small>${e.exerciseId === "ex-plank" ? "seconds" : "reps"}</small></div>
+        <button class="btn" data-act="stepR" data-arg="1">+</button>
+      </div>
+      <label class="f"><span>RPE (optional: 10 = nothing left)</span>
+        <select id="d-rpe"><option value="">—</option>${[6, 7, 7.5, 8, 8.5, 9, 9.5, 10].map((r) => `<option ${String(dr.rpe) === String(r) ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+      <div id="rest-bar" ${rest ? "" : "hidden"}>
+        <button class="btn" data-act="restAdd" data-arg="-15">−15</button>
+        <div class="rest-mid"><div class="rest-label">Rest</div><div id="rest-time">0:00</div></div>
+        <button class="btn" data-act="restAdd" data-arg="15">+15</button>
+        <button class="btn btn-primary" data-act="restSkip">Skip</button>
+      </div>
+      <button class="btn btn-primary btn-block btn-xl" data-act="logSet">Log set ${doneSets + 1}</button>
+      <div class="grid3">
+        <button class="btn" data-act="goEx" data-arg="${s.current - 1}" ${s.current === 0 ? "disabled" : ""}>‹ Prev</button>
+        <button class="btn" data-act="swapEx">Swap</button>
+        <button class="btn" data-act="skipEx">${e.skipped ? "Unskip" : "Skip"}</button>
+      </div>
+      <button class="btn btn-block" data-act="goEx" data-arg="${s.current + 1}" ${s.current >= s.exercises.length - 1 ? "disabled" : ""}>Next exercise ›</button>
+    </div>
+    <div class="card">
+      <div class="muted small" id="wake-status">${wakeText()}</div>
+      <button class="btn btn-primary btn-block" data-act="finishWorkout">Finish workout</button>
+      <button class="btn btn-block btn-ghost" data-act="discardWorkout">Discard workout</button>
+    </div>`;
+  // live clock
+  clearInterval(elapsedTimer);
+  const tick = () => { const el = $("#elapsed"); if (!el || !S.active) return clearInterval(elapsedTimer); el.textContent = mmss((Date.now() - new Date(S.active.startedAt)) / 1000); };
+  tick(); elapsedTimer = setInterval(tick, 1000);
+  // keep the RPE choice when re-rendering
+  $("#d-rpe").onchange = (ev) => { dr.rpe = ev.target.value; };
+  tickRest();
+  if (!wakeLock && document.visibilityState === "visible") keepAwake(true);
+}
+
+async function saveActive() { await db.setMeta("activeSession", S.active); }
+
+ACT.goEx = (d) => { const i = +d.arg; if (i < 0 || i >= S.active.exercises.length) return; S.active.current = i; saveActive(); renderActive(); window.scrollTo(0, 0); };
+
+ACT.stepW = (d) => {
+  const e = curEx(); const dr = draftFor(S.active.current);
+  const loads = loadOptions(e.equipment);
+  if (!loads.length) return;
+  const cur = dr.weight ?? loads[0];
+  if (+d.arg > 0) dr.weight = loads.find((x) => x > cur + 1e-9) ?? loads[loads.length - 1];
+  else dr.weight = [...loads].reverse().find((x) => x < cur - 1e-9) ?? loads[0];
+  $("#d-w").textContent = fmtKg(dr.weight);
+  $("#d-plates").textContent = platesFor(dr.weight, e.equipment);
+};
+ACT.stepR = (d) => { const dr = draftFor(S.active.current); const step = curEx().exerciseId === "ex-plank" ? 5 : 1; dr.reps = Math.max(0, (dr.reps || 0) + step * +d.arg); $("#d-r").textContent = dr.reps; };
+
+ACT.logSet = async () => {
+  const e = curEx(); const ex = S.exById[e.exerciseId] || { id: e.exerciseId, equipment: e.equipment };
+  const dr = draftFor(S.active.current);
+  if (!dr.reps) { toast("Set reps first"); return; }
+  const set = { weight: e.equipment === "bodyweight" ? null : dr.weight, reps: dr.reps, rpe: dr.rpe ? +dr.rpe : null };
+  set.pr = checkPRs(set, ex, e.logged);
+  e.logged.push(set);
+  e.skipped = false;
+  await saveActive();
+  if (set.pr.length) celebrate(set.pr);
+  // auto-advance to the next unfinished exercise when this one is done
+  if (e.logged.length >= e.sets) {
+    const next = S.active.exercises.findIndex((x, i) => i > S.active.current && !x.skipped && x.logged.length < x.sets);
+    if (next !== -1) { toast(`${e.name} done ✓ — next: ${S.active.exercises[next].name}`); S.active.current = next; await saveActive(); }
+    else toast(`${e.name} done ✓`);
+  }
+  startRest(e.restSec);
+  renderActive();
+};
+
+ACT.delSet = async (d) => {
+  if (!(await confirmDialog({ title: "Delete this set?", text: "The logged set will be removed from this workout.", okText: "Delete" }))) return;
+  curEx().logged.splice(+d.arg, 1); await saveActive(); renderActive();
+};
+
+ACT.skipEx = async () => {
+  const e = curEx(); e.skipped = !e.skipped; await saveActive();
+  if (e.skipped) { const next = S.active.exercises.findIndex((x, i) => i > S.active.current && !x.skipped); if (next !== -1) S.active.current = next; await saveActive(); }
+  renderActive();
+};
+
+ACT.swapEx = () => openSheet(pickerHTML("Swap exercise (this workout only)", "swapPick", String(S.active.current), curEx().muscle));
+ACT.swapPick = async (d) => {
+  const [i, exId] = d.arg.split("|"); const ex = S.exById[exId]; const e = S.active.exercises[+i];
+  if (e.logged.length && !(await confirmDialog({ title: "Swap exercise?", text: "Sets already logged for this exercise stay under its original name.", okText: "Swap", danger: false }))) return;
+  if (e.logged.length) { // keep logged sets as their own entry, insert the new one after it
+    S.active.exercises.splice(+i + 1, 0, { ...e, exerciseId: ex.id, name: ex.name, muscle: ex.muscle, equipment: ex.equipment, logged: [], skipped: false });
+    S.active.current = +i + 1;
+  } else Object.assign(e, { exerciseId: ex.id, name: ex.name, muscle: ex.muscle, equipment: ex.equipment });
+  delete S.draft[S.active.current];
+  closeSheet(); await saveActive(); renderActive();
+};
+
+ACT.discardWorkout = async () => {
+  if (!(await confirmDialog({ title: "Discard workout?", text: "Everything logged in this workout will be thrown away.", okText: "Discard" }))) return;
+  await endActive(); toast("Workout discarded"); showView();
+};
+
+async function endActive() {
+  S.active = null; S.draft = {}; await db.delMeta("activeSession");
+  stopRest(); keepAwake(false); clearInterval(elapsedTimer);
+}
+
+ACT.finishWorkout = async () => {
+  const s = S.active;
+  const done = s.exercises.filter((e) => e.logged.length);
+  if (!done.length) { ACT.discardWorkout(); return; }
+  const missing = s.exercises.filter((e) => !e.skipped && e.logged.length < e.sets).length;
+  if (missing && !(await confirmDialog({ title: "Finish now?", text: `${missing} exercise(s) aren't complete. Finish and save what you've done?`, okText: "Finish", danger: false }))) return;
+  const endedAt = new Date().toISOString();
+  const rec = {
+    id: s.id, date: s.date, startedAt: s.startedAt, endedAt,
+    durationMin: Math.round((new Date(endedAt) - new Date(s.startedAt)) / 60000),
+    programId: s.programId, dayId: s.dayId, dayName: s.dayName, busy: s.busy,
+    exercises: done.map((e) => ({ exerciseId: e.exerciseId, name: e.name, muscle: e.muscle, equipment: e.equipment,
+      target: { sets: e.sets, repMin: e.repMin, repMax: e.repMax },
+      sets: e.logged.map(({ weight, reps, rpe, pr }) => ({ weight, reps, rpe, pr: pr || [] })) })),
+  };
+  rec.prs = rec.exercises.flatMap((e) => e.sets.flatMap((st) => (st.pr || []).map((p) => `${e.name}: ${p}`)));
+  await db.put("sessions", rec);
+  // Rotation: the day after the one you just did is next (missed days don't matter).
+  const prog = S.programs.find((p) => p.id === s.programId);
+  if (prog && S.rotation && S.rotation.programId === prog.id) await db.setMeta("rotation", { programId: prog.id, nextIndex: (s.dayIndex + 1) % prog.days.length });
+  // Phase 3 hook: auto-tick the "Workout done" habit here.
+  await endActive();
+  await loadState();
+  showSummary(rec);
+  showView();
+};
+
+function sessionVolume(rec) {
+  let sets = 0, kg = 0;
+  for (const e of rec.exercises) for (const st of e.sets) { sets++; kg += (st.weight || 0) * (st.reps || 0) * (e.equipment === "dbPair" ? 2 : 1); }
+  return { sets, kg: Math.round(kg) };
+}
+
+function showSummary(rec) {
+  const v = sessionVolume(rec);
+  openSheet(`<h2>Workout saved ✓</h2>
+    <div class="grid3">
+      <div class="stat"><div class="big">${rec.durationMin}</div><div class="muted">minutes</div></div>
+      <div class="stat"><div class="big">${v.sets}</div><div class="muted">sets</div></div>
+      <div class="stat"><div class="big">${v.kg}</div><div class="muted">kg lifted</div></div>
+    </div>
+    ${rec.prs.length ? `<h3>🏆 Personal records</h3><ul>${rec.prs.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : `<p class="muted">No PRs this time. Consistency is what builds muscle.</p>`}
+    <h3>Logged</h3><ul class="list">${rec.exercises.map((e) => `<li><div class="grow"><div class="title">${esc(e.name)}</div>
+      <div class="sub">${e.sets.map((st) => (st.weight != null ? fmtKg(st.weight) + "×" : "") + st.reps).join(", ")}</div></div></li>`).join("")}</ul>
+    <p class="muted small">Next in rotation: ${esc(nextDay() ? nextDay().day.name : "—")}</p>
+    <div class="sheet-actions"><span></span><button class="btn btn-primary" data-act="closeSheet">Done</button></div>`);
+}
+
+/* ---------- PR celebration ---------- */
+function celebrate(prs) {
+  toast("🏆 PR! " + prs.join(" · "), 4000);
+  if (S.settings.vibrate && navigator.vibrate) navigator.vibrate([80, 60, 80, 60, 200]);
+  beep([660, 880, 1100], 0.12);
+}
+
+/* ---------- Rest timer ----------
+   Uses an end time (not a countdown) so it stays correct even if the phone
+   throttles the page. Alarm = vibration + beeps generated by Web Audio
+   (no sound files needed). */
+let rest = null, restTimer = null, audioCtx = null;
+
+function unlockAudio() {
+  // Browsers only allow sound after a tap, so we create the audio engine on "Start".
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch { audioCtx = null; }
+}
+function beep(freqs = [880, 880, 880], len = 0.18) {
+  if (!S.settings.sound || !audioCtx) return;
+  try {
+    audioCtx.resume();
+    freqs.forEach((f, i) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = f; o.type = "sine";
+      const t = audioCtx.currentTime + i * (len + 0.08);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.4, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + len + 0.02);
+    });
+  } catch { /* sound not available */ }
+}
+
+function startRest(sec) {
+  if (!sec) return;
+  rest = { endAt: Date.now() + sec * 1000, alarmed: false };
+  clearInterval(restTimer); restTimer = setInterval(tickRest, 250); tickRest();
+}
+/** The timer keeps running (and alarms) even if you leave the Workout tab;
+ *  the bar is just hidden when it isn't on screen. */
+function restBar() { return $("#rest-bar"); }
+function tickRest() {
+  if (!rest) return;
+  const left = (rest.endAt - Date.now()) / 1000;
+  const bar = restBar();
+  if (bar) { bar.hidden = false; bar.classList.toggle("done", left <= 0); $("#rest-time").textContent = left > 0 ? mmss(left) : "GO"; }
+  if (left <= 0 && !rest.alarmed) {
+    rest.alarmed = true;
+    if (S.settings.vibrate && navigator.vibrate) navigator.vibrate([300, 120, 300, 120, 300]);
+    beep();
+    setTimeout(stopRest, 4000);
+  }
+}
+function stopRest() { rest = null; clearInterval(restTimer); const bar = restBar(); if (bar) bar.hidden = true; }
+ACT.restAdd = (d) => { if (!rest) return; rest.endAt += +d.arg * 1000; rest.alarmed = false; tickRest(); };
+ACT.restSkip = () => stopRest();
+
+/* ---------- Screen Wake Lock (keeps the screen on during a workout) ---------- */
+let wakeLock = null, wakeState = "off";
+async function keepAwake(on) {
+  if (!("wakeLock" in navigator)) { wakeState = "unsupported"; return updateWake(); }
+  if (on) {
+    try {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeState = "on";
+      wakeLock.addEventListener("release", () => { wakeLock = null; wakeState = "off"; updateWake(); });
+    } catch { wakeState = "denied"; }
+  } else if (wakeLock) { await wakeLock.release().catch(() => {}); wakeLock = null; wakeState = "off"; }
+  updateWake();
+}
+function wakeText() {
+  return { on: "🔆 Screen stays on during this workout.", off: "Screen may turn off.", denied: "Couldn't keep the screen on (battery saver?). Set screen timeout to 10 min while training.",
+    unsupported: "This browser can't keep the screen on. Set screen timeout to 10 min while training." }[wakeState];
+}
+function updateWake() { const el = $("#wake-status"); if (el) el.textContent = wakeText(); }
+// The browser drops the wake lock when you switch apps; take it back on return.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && S.active) { keepAwake(true); tickRest(); }
+});
+
+/* ---------------------------------------------------------------------
+   9. HISTORY TAB
+   --------------------------------------------------------------------- */
+function renderHistory() {
+  const tabs = [["calendar", "Calendar"], ["progress", "Progress"], ["volume", "Volume"], ["body", "Body"]];
+  let html = `<div class="seg">${tabs.map(([k, l]) => `<button data-act="hTab" data-arg="${k}" class="${S.historyTab === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
+  if (S.historyTab === "calendar") html += calendarHTML();
+  if (S.historyTab === "progress") html += progressHTML();
+  if (S.historyTab === "volume") html += volumeHTML();
+  if (S.historyTab === "body") html += bodyHTML();
+  $("#view-history").innerHTML = html;
+  if (S.historyTab === "progress") drawProgress();
+  if (S.historyTab === "body") drawBody();
+}
+ACT.hTab = (d) => { S.historyTab = d.arg; renderHistory(); };
+
+/* ---------- Calendar ---------- */
+function calendarHTML() {
+  const m = S.calMonth || new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  S.calMonth = m;
+  const first = new Date(m.getFullYear(), m.getMonth(), 1);
+  const daysIn = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+  const lead = (first.getDay() + 6) % 7;
+  const byDate = {};
+  S.sessions.forEach((s) => { (byDate[s.date] = byDate[s.date] || []).push(s); });
+  let cells = ["M", "T", "W", "T", "F", "S", "S"].map((d) => `<div class="dow">${d}</div>`).join("");
+  for (let i = 0; i < lead; i++) cells += `<button class="empty" tabindex="-1"></button>`;
+  for (let d = 1; d <= daysIn; d++) {
+    const key = ymd(new Date(m.getFullYear(), m.getMonth(), d));
+    const cls = [byDate[key] ? "has" : "", key === today() ? "today" : "", key === S.calSel ? "sel" : ""].join(" ");
+    cells += `<button class="${cls}" data-act="calDay" data-arg="${key}">${d}</button>`;
+  }
+  const monthCount = S.sessions.filter((s) => s.date.startsWith(ymd(first).slice(0, 7))).length;
+  const sel = S.calSel ? (byDate[S.calSel] || []) : S.sessions.slice(0, 5);
+  const list = sel.map((s) => { const v = sessionVolume(s); return `<li><div class="grow"><div class="title">${esc(s.dayName)}${s.busy ? ' <span class="tag acc">busy</span>' : ""}</div>
+      <div class="sub">${fmtDay(s.date)} · ${s.durationMin ?? "?"} min · ${v.sets} sets · ${v.kg} kg${s.prs && s.prs.length ? ` · 🏆 ${s.prs.length}` : ""}</div></div>
+      <button class="btn btn-sm btn-ghost" data-act="viewSession" data-arg="${s.id}">View</button></li>`; }).join("");
+  return `<div class="card">
+      <div class="row"><button class="btn btn-sm" data-act="calMove" data-arg="-1">‹</button>
+        <div class="grow" style="text-align:center"><b>${first.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</b><div class="muted small">${monthCount} workout(s)</div></div>
+        <button class="btn btn-sm" data-act="calMove" data-arg="1">›</button></div>
+      <div class="cal" style="margin-top:10px">${cells}</div></div>
+    <div class="card"><h2>${S.calSel ? fmtDay(S.calSel) : "Recent workouts"}</h2>
+      ${list ? `<ul class="list">${list}</ul>` : `<p class="muted">No workouts${S.calSel ? " on this day" : " yet"}.</p>`}</div>`;
+}
+ACT.calMove = (d) => { const m = S.calMonth; S.calMonth = new Date(m.getFullYear(), m.getMonth() + +d.arg, 1); S.calSel = null; renderHistory(); };
+ACT.calDay = (d) => { S.calSel = S.calSel === d.arg ? null : d.arg; renderHistory(); };
+ACT.viewSession = (d) => {
+  const s = S.sessions.find((x) => x.id === d.arg); if (!s) return;
+  openSheet(`<h2>${esc(s.dayName)}</h2><p class="muted small">${fmtDay(s.date)} · ${s.durationMin ?? "?"} min${s.busy ? " · Busy Day" : ""}</p>
+    <ul class="list">${s.exercises.map((e) => `<li><div class="grow"><div class="title">${esc(e.name)}</div>
+      <div class="sub">${e.sets.map((st) => (st.weight != null ? fmtKg(st.weight) + "×" : "") + st.reps + (st.rpe ? "@" + st.rpe : "")).join(", ")}</div></div></li>`).join("")}</ul>
+    ${s.prs && s.prs.length ? `<h3>🏆 PRs</h3><ul>${s.prs.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
+    <button class="btn btn-block btn-ghost" data-act="delSession" data-arg="${s.id}">Delete this workout</button>
+    <div class="sheet-actions"><span></span><button class="btn btn-primary" data-act="closeSheet">Close</button></div>`);
+};
+ACT.delSession = async (d) => {
+  closeSheet();
+  if (!(await confirmDialog({ title: "Delete workout?", text: "This workout and its sets will be removed from your history." }))) return;
+  await db.del("sessions", d.arg); await loadState(); renderHistory(); toast("Workout deleted");
+};
+
+/* ---------- Progress per exercise ---------- */
+function progressHTML() {
+  const done = [...new Set(S.sessions.flatMap((s) => s.exercises.map((e) => e.exerciseId)))];
+  if (!done.length) return `<div class="card"><p class="muted">Log a workout to see progress charts.</p></div>`;
+  if (!S.progressEx || !done.includes(S.progressEx)) S.progressEx = done[0];
+  const opts = done.map((id) => `<option value="${id}" ${id === S.progressEx ? "selected" : ""}>${esc((S.exById[id] || {}).name || historyName(id))}</option>`).join("");
+  const ex = S.exById[S.progressEx] || { equipment: "dbPair" };
+  const b = bestsFor(S.progressEx);
+  const bw = ex.equipment === "bodyweight";
+  const hist = historyFor(S.progressEx);
+  return `<div class="card"><label class="f"><span>Exercise</span><select id="hist-ex">${opts}</select></label>
+    <div class="grid3">
+      ${bw ? `<div class="stat"><div class="big">${b.reps}</div><div class="muted">best reps</div></div>`
+           : `<div class="stat"><div class="big">${fmtKg(b.weight)}</div><div class="muted">heaviest kg</div></div>
+              <div class="stat"><div class="big">${fmtKg(round2(b.e1rm))}</div><div class="muted">best est. 1RM</div></div>`}
+      <div class="stat"><div class="big">${hist.length}</div><div class="muted">sessions</div></div>
+    </div>
+    <canvas class="chart" id="chart-progress"></canvas>
+    <p class="muted small">${bw ? "Line: best reps per session." : "Orange: estimated 1RM per session. Grey: heaviest weight used."}</p></div>
+    <div class="card"><h2>Sessions</h2><ul class="list">${hist.slice(0, 12).map((h) => `<li><div class="grow"><div class="title">${fmtDay(h.date)}</div>
+      <div class="sub">${h.sets.map((st) => (st.weight != null ? fmtKg(st.weight) + "×" : "") + st.reps).join(", ")}</div></div></li>`).join("")}</ul></div>`;
+}
+function historyName(id) { for (const s of S.sessions) for (const e of s.exercises) if (e.exerciseId === id) return e.name; return id; }
+
+function drawProgress() {
+  const ex = S.exById[S.progressEx] || { equipment: "dbPair" };
+  const hist = historyFor(S.progressEx).slice().reverse();
+  const x = (h) => parseYmd(h.date).getTime();
+  const series = ex.equipment === "bodyweight"
+    ? [{ color: "#ff7a1a", points: hist.map((h) => ({ x: x(h), y: Math.max(...h.sets.map((s) => s.reps || 0)) })) }]
+    : [{ color: "#ff7a1a", points: hist.map((h) => ({ x: x(h), y: round2(Math.max(...h.sets.map((s) => e1rm(s.weight || 0, s.reps)))) })) },
+       { color: "#9aa3b2", points: hist.map((h) => ({ x: x(h), y: workingWeight(h.sets) })) }];
+  lineChart($("#chart-progress"), series);
+}
+
+/* ---------- Weekly volume per muscle ---------- */
+function volumeHTML() {
+  const start = addDays(weekStart(new Date()), S.volWeek * 7);
+  const end = addDays(start, 6);
+  const inWeek = S.sessions.filter((s) => s.date >= ymd(start) && s.date <= ymd(end));
+  const sets = {}, kg = {};
+  for (const s of inWeek) for (const e of s.exercises) {
+    sets[e.muscle] = (sets[e.muscle] || 0) + e.sets.length;
+    kg[e.muscle] = (kg[e.muscle] || 0) + e.sets.reduce((t, st) => t + (st.weight || 0) * (st.reps || 0) * (e.equipment === "dbPair" ? 2 : 1), 0);
+  }
+  const max = Math.max(10, ...Object.values(sets));
+  const bars = MUSCLES.map((m) => `<div class="bar"><span>${m}</span><div class="track"><div class="fill" style="width:${((sets[m] || 0) / max) * 100}%"></div></div>
+    <span class="n">${sets[m] || 0}</span></div>`).join("");
+  const totalKg = Math.round(Object.values(kg).reduce((a, b) => a + b, 0));
+  return `<div class="card">
+      <div class="row"><button class="btn btn-sm" data-act="volMove" data-arg="-1">‹</button>
+        <div class="grow" style="text-align:center"><b>${start.toLocaleDateString(undefined, { day: "numeric", month: "short" })} – ${end.toLocaleDateString(undefined, { day: "numeric", month: "short" })}</b>
+        <div class="muted small">${inWeek.length} workout(s) · ${totalKg} kg total</div></div>
+        <button class="btn btn-sm" data-act="volMove" data-arg="1" ${S.volWeek >= 0 ? "disabled" : ""}>›</button></div>
+      <h3>Hard sets per muscle</h3>${bars}
+      <p class="muted small">For muscle growth, roughly 10–20 hard sets per muscle per week is a common target. With light weights, sets taken close to failure count most.</p></div>`;
+}
+ACT.volMove = (d) => { S.volWeek = Math.min(0, S.volWeek + +d.arg); renderHistory(); };
+
+/* ---------- Body metrics ---------- */
+/** 7-day moving average: for each entry, the mean of all weigh-ins in the 7 days ending that day. */
+function movingAvg(entries) {
+  return entries.map((e) => {
+    const end = parseYmd(e.date).getTime(), startT = end - 6 * DAY_MS;
+    const win = entries.filter((x) => { const t = parseYmd(x.date).getTime(); return t >= startT && t <= end; });
+    return { x: end, y: round2(win.reduce((a, b) => a + b.weightKg, 0) / win.length) };
+  });
+}
+function bodyHTML() {
+  const w = S.metrics.filter((m) => m.weightKg);
+  const waist = S.metrics.filter((m) => m.waistCm);
+  const ma = movingAvg(w);
+  const lastMA = ma.length ? ma[ma.length - 1].y : null;
+  const weekAgo = ma.filter((p) => p.x <= Date.now() - 7 * DAY_MS).pop();
+  const trend = lastMA != null && weekAgo ? round2(lastMA - weekAgo.y) : null;
+  const rows = S.metrics.slice().reverse().slice(0, 15).map((m) => `<li><div class="grow"><div class="title">${fmtDay(m.date)}</div>
+      <div class="sub">${m.weightKg ? fmtKg(m.weightKg) + " kg" : ""}${m.weightKg && m.waistCm ? " · " : ""}${m.waistCm ? fmtKg(m.waistCm) + " cm waist" : ""}</div></div>
+      <button class="btn btn-sm btn-ghost" data-act="delMetric" data-arg="${m.id}">✕</button></li>`).join("");
+  return `<button class="btn btn-primary btn-block" data-act="addMetric">+ Log weight / waist</button>
+    <div class="card"><div class="grid3">
+      <div class="stat"><div class="big">${lastMA != null ? fmtKg(lastMA) : "—"}</div><div class="muted">7-day avg kg</div></div>
+      <div class="stat"><div class="big">${trend != null ? (trend > 0 ? "+" : "") + fmtKg(trend) : "—"}</div><div class="muted">vs last week</div></div>
+      <div class="stat"><div class="big">${waist.length ? fmtKg(waist[waist.length - 1].waistCm) : "—"}</div><div class="muted">waist cm</div></div></div>
+      <h3>Weight</h3><canvas class="chart" id="chart-weight"></canvas>
+      <p class="muted small">Dots: daily weigh-ins. Orange line: 7-day average (ignore day-to-day water swings).</p>
+      <h3>Waist</h3><canvas class="chart" id="chart-waist"></canvas>
+      <p class="muted small">Waist is your best belly-fat signal: measure at the navel, same time of day, once a week.</p></div>
+    <div class="card"><h2>Entries</h2>${rows ? `<ul class="list">${rows}</ul>` : `<p class="muted">Nothing logged yet.</p>`}</div>`;
+}
+function drawBody() {
+  const w = S.metrics.filter((m) => m.weightKg);
+  lineChart($("#chart-weight"), [
+    { color: "#9aa3b2", dotsOnly: true, points: w.map((m) => ({ x: parseYmd(m.date).getTime(), y: m.weightKg })) },
+    { color: "#ff7a1a", points: movingAvg(w) }]);
+  lineChart($("#chart-waist"), [{ color: "#30a46c", points: S.metrics.filter((m) => m.waistCm).map((m) => ({ x: parseYmd(m.date).getTime(), y: m.waistCm })) }]);
+}
+ACT.addMetric = () => {
+  const lastW = S.metrics.filter((m) => m.weightKg).pop();
+  openSheet(`<h2>Log body metrics</h2>
+    <label class="f"><span>Date</span><input type="date" id="bm-date" value="${today()}" max="${today()}"></label>
+    <div class="grid2">
+      <label class="f"><span>Weight (kg)</span><input type="number" id="bm-w" step="0.1" min="20" max="300" inputmode="decimal" placeholder="${lastW ? fmtKg(lastW.weightKg) : "e.g. 80.5"}"></label>
+      <label class="f"><span>Waist (cm, optional)</span><input type="number" id="bm-waist" step="0.5" min="40" max="200" inputmode="decimal"></label>
+    </div>
+    <p class="muted small">Weigh in the morning, after the toilet, before food. Same conditions every time.</p>
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="saveMetric">Save</button></div>`);
+};
+ACT.saveMetric = async () => {
+  const date = $("#bm-date").value || today();
+  const w = parseFloat($("#bm-w").value), waist = parseFloat($("#bm-waist").value);
+  if (!(w > 0) && !(waist > 0)) { toast("Enter a weight or waist"); return; }
+  // One entry per day: update the day's entry if it exists.
+  const existing = S.metrics.find((m) => m.date === date);
+  const rec = existing ? { ...existing } : { id: newId(), date };
+  if (w > 0) rec.weightKg = round2(w);
+  if (waist > 0) rec.waistCm = round2(waist);
+  await db.put("bodyMetrics", rec); closeSheet(); await loadState(); renderHistory(); toast("Saved");
+};
+ACT.delMetric = async (d) => {
+  if (!(await confirmDialog({ title: "Delete entry?", text: "This weigh-in will be removed." }))) return;
+  await db.del("bodyMetrics", d.arg); await loadState(); renderHistory();
+};
+
+/* ---------------------------------------------------------------------
+   10. CHARTS — simple line chart on <canvas>
+   series: [{ points:[{x,y}], color, dotsOnly }]  (x = timestamp)
+   --------------------------------------------------------------------- */
+function lineChart(canvas, series) {
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const c = canvas.getContext("2d");
+  c.scale(dpr, dpr);
+  c.clearRect(0, 0, W, H);
+  const pts = series.flatMap((s) => s.points);
+  c.fillStyle = "#9aa3b2"; c.font = "12px system-ui, sans-serif";
+  if (pts.length < 1) { c.fillText("No data yet", 10, H / 2); return; }
+  let minX = Math.min(...pts.map((p) => p.x)), maxX = Math.max(...pts.map((p) => p.x));
+  let minY = Math.min(...pts.map((p) => p.y)), maxY = Math.max(...pts.map((p) => p.y));
+  if (maxX === minX) { minX -= DAY_MS; maxX += DAY_MS; }
+  const padY = (maxY - minY) * 0.1 || 1; minY -= padY; maxY += padY;
+  const L = 40, R = 10, T = 10, B = 24;
+  const px = (x) => L + ((x - minX) / (maxX - minX)) * (W - L - R);
+  const py = (y) => T + (1 - (y - minY) / (maxY - minY)) * (H - T - B);
+  // grid + y labels
+  c.strokeStyle = "#ffffff14"; c.lineWidth = 1;
+  for (let i = 0; i <= 3; i++) {
+    const y = minY + ((maxY - minY) * i) / 3, yy = py(y);
+    c.beginPath(); c.moveTo(L, yy); c.lineTo(W - R, yy); c.stroke();
+    c.fillText(fmtKg(Math.round(y * 10) / 10), 4, yy + 4);
+  }
+  // x labels (first / last date)
+  const dl = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  c.fillText(dl(minX), L, H - 6);
+  const lastLbl = dl(maxX); c.fillText(lastLbl, W - R - c.measureText(lastLbl).width, H - 6);
+  // series
+  for (const s of series) {
+    const p = s.points.slice().sort((a, b) => a.x - b.x);
+    c.strokeStyle = s.color; c.fillStyle = s.color; c.lineWidth = 2.5;
+    if (!s.dotsOnly && p.length > 1) { c.beginPath(); p.forEach((q, i) => (i ? c.lineTo(px(q.x), py(q.y)) : c.moveTo(px(q.x), py(q.y)))); c.stroke(); }
+    p.forEach((q) => { c.beginPath(); c.arc(px(q.x), py(q.y), s.dotsOnly ? 3 : 3.5, 0, Math.PI * 2); c.fill(); });
+  }
+}
+
+/* ---------------------------------------------------------------------
+   11. STORAGE PERSISTENCE
+   --------------------------------------------------------------------- */
+let persistState = "unknown";
 async function requestPersistence() {
   if (!navigator.storage || !navigator.storage.persist) { persistState = "unsupported"; return; }
   let granted = await navigator.storage.persisted();
   if (!granted) granted = await navigator.storage.persist();
   persistState = granted ? "granted" : "denied";
 }
-
 async function storageRows() {
   const rows = [];
   const label = { granted: ["Granted ✓", "good"], denied: ["Not granted", "warn"], unsupported: ["Not supported", "bad"], unknown: ["Checking…", ""] }[persistState];
@@ -256,72 +1334,47 @@ async function storageRows() {
 }
 
 /* ---------------------------------------------------------------------
-   6. EXPORT + BACKUP REMINDER
+   12. EXPORT + BACKUP REMINDER
    --------------------------------------------------------------------- */
-
-/** Build the backup object. Format is documented in SETUP-GUIDE.md. */
 async function buildBackup() {
   const exportedAt = new Date().toISOString();
   const data = await dumpAll();
-  // Stamp the export time inside the file too, so a restored phone
-  // knows when its last backup was (and doesn't nag straight away).
+  // Stamp the export time inside the file too, so a restored phone knows when its last backup was.
   data.meta = data.meta.filter((m) => m.key !== "lastExportAt").concat({ key: "lastExportAt", value: exportedAt });
   return { app: "wolffit", schemaVersion: SCHEMA_VERSION, appVersion: APP_VERSION, exportedAt, data };
 }
-
-function backupBlob(backup) {
-  return new Blob([JSON.stringify(backup, null, 1)], { type: "application/json" });
-}
+function backupBlob(backup) { return new Blob([JSON.stringify(backup, null, 1)], { type: "application/json" }); }
 const backupName = () => `wolffit-backup-${today()}.json`;
 
 async function markExported() {
   await db.setMeta("lastExportAt", new Date().toISOString());
   refreshBanners();
-  if (!$("#view-settings").hidden) refreshSettings();
+  if (currentView === "settings") refreshSettings();
 }
-
-/** Export everything to a dated JSON file in Downloads. */
 async function exportJSON() {
-  try {
-    downloadBlob(backupBlob(await buildBackup()), backupName());
-    await markExported();
-    toast("Backup saved to Downloads");
-  } catch (err) {
-    console.error(err); toast("Export failed: " + err.message, 5000);
-  }
+  try { downloadBlob(backupBlob(await buildBackup()), backupName()); await markExported(); toast("Backup saved to Downloads"); }
+  catch (err) { console.error(err); toast("Export failed: " + err.message, 5000); }
 }
-
-/** Share the backup file (Google Drive, Gmail, Telegram…) if the browser supports it. */
 async function shareBackup() {
   try {
     const file = new File([backupBlob(await buildBackup())], backupName(), { type: "application/json" });
     await navigator.share({ files: [file], title: "WolfFit backup" });
-    await markExported();
-    toast("Backup shared");
-  } catch (err) {
-    if (err.name !== "AbortError") { console.error(err); toast("Share failed — use Export instead", 4000); }
-  }
+    await markExported(); toast("Backup shared");
+  } catch (err) { if (err.name !== "AbortError") { console.error(err); toast("Share failed — use Export instead", 4000); } }
 }
 
-/** Quote a value for CSV. */
-function csvCell(v) {
-  if (v === null || v === undefined) return "";
-  const s = String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
+function csvCell(v) { if (v === null || v === undefined) return ""; const s = String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
 const toCSV = (rows) => rows.map((r) => r.map(csvCell).join(",")).join("\r\n");
 
-/** CSV export: one row per logged set + one row per body-metric entry.
- *  Session shape (filled in Phase 2):
- *  { id, date, dayName, exercises: [{ name, sets: [{ weight, reps, rpe }] }] } */
+/** CSV: one row per logged set + one row per body-metric entry. */
 async function exportCSV() {
   const [sessions, metrics] = await Promise.all([db.getAll("sessions"), db.getAll("bodyMetrics")]);
   if (!sessions.length && !metrics.length) { toast("Nothing to export yet — log a workout or weigh-in first"); return; }
   if (sessions.length) {
-    const rows = [["date", "day", "exercise", "set", "weight_kg", "reps", "rpe"]];
+    const rows = [["date", "day", "busy", "exercise", "muscle", "set", "weight_kg", "reps", "rpe"]];
     for (const s of sessions.sort((a, b) => (a.date > b.date ? 1 : -1)))
       for (const ex of s.exercises || [])
-        (ex.sets || []).forEach((set, i) => rows.push([s.date, s.dayName, ex.name, i + 1, set.weight, set.reps, set.rpe]));
+        (ex.sets || []).forEach((set, i) => rows.push([s.date, s.dayName, s.busy ? "yes" : "", ex.name, ex.muscle, i + 1, set.weight, set.reps, set.rpe]));
     downloadBlob(new Blob([toCSV(rows)], { type: "text/csv" }), `wolffit-workouts-${today()}.csv`);
   }
   if (metrics.length) {
@@ -332,8 +1385,6 @@ async function exportCSV() {
   toast("CSV saved to Downloads");
 }
 
-/** Show a banner if there's been no export in BACKUP_REMINDER_DAYS days
- *  (counted from install day if you've never exported). */
 async function refreshBanners() {
   const box = $("#banners");
   box.querySelectorAll(".banner.backup").forEach((b) => b.remove());
@@ -345,17 +1396,13 @@ async function refreshBanners() {
   b.className = "banner backup";
   b.innerHTML = `<span>${last ? `No backup for ${Math.floor(days)} days.` : "You've never backed up."} If Brave's data is cleared, everything is gone.</span>`;
   const btn = document.createElement("button");
-  btn.className = "btn btn-primary"; btn.textContent = "Export";
-  btn.onclick = exportJSON;
-  b.appendChild(btn);
-  box.appendChild(b);
+  btn.className = "btn btn-primary"; btn.textContent = "Export"; btn.onclick = exportJSON;
+  b.appendChild(btn); box.appendChild(b);
 }
 
 /* ---------------------------------------------------------------------
-   7. IMPORT — validate, preview, then replace
+   13. IMPORT — validate, preview, then replace
    --------------------------------------------------------------------- */
-
-/** Check a parsed backup file. Returns { ok, errors[], warnings[], backup } */
 function validateBackup(obj) {
   const errors = [], warnings = [];
   if (!obj || typeof obj !== "object") return { ok: false, errors: ["File is not a JSON object."], warnings };
@@ -366,9 +1413,9 @@ function validateBackup(obj) {
   if (!obj.data || typeof obj.data !== "object") errors.push("Missing data section.");
   if (errors.length) return { ok: false, errors, warnings };
 
-  // Upgrade old backup files step by step.
-  let data = obj.data;
+  let data = JSON.parse(JSON.stringify(obj.data));   // copy, then upgrade old files step by step
   for (let s = v + 1; s <= SCHEMA_VERSION; s++) if (EXPORT_MIGRATIONS[s]) data = EXPORT_MIGRATIONS[s](data);
+  if (v < SCHEMA_VERSION) warnings.push(`Older backup (schema ${v}) — it will be upgraded to schema ${SCHEMA_VERSION}.`);
 
   for (const name of Object.keys(data)) if (!STORES[name]) warnings.push(`Unknown section "${name}" will be ignored.`);
   for (const name of STORE_NAMES) {
@@ -379,11 +1426,12 @@ function validateBackup(obj) {
     const bad = recs.findIndex((r) => !r || typeof r !== "object" || r[key] === undefined || r[key] === null);
     if (bad !== -1) errors.push(`"${name}" item #${bad + 1} has no "${key}".`);
   }
-  return { ok: errors.length === 0, errors, warnings, backup: { ...obj, data } };
+  // Light checks on workout data so a broken file can't crash the screens.
+  (data.sessions || []).forEach((s, i) => { if (typeof s.date !== "string" || !Array.isArray(s.exercises)) errors.push(`Workout #${i + 1} is missing its date or exercises.`); });
+  (data.bodyMetrics || []).forEach((m, i) => { if (typeof m.date !== "string") errors.push(`Body entry #${i + 1} has no date.`); });
+  return { ok: errors.length === 0, errors: errors.slice(0, 8), warnings, backup: { ...obj, data } };
 }
 
-/** Wipe every store and write the backup's records — all in ONE transaction,
- *  so if anything fails nothing is changed. */
 async function replaceAllData(data) {
   const d = await openDB();
   const tx = d.transaction(STORE_NAMES, "readwrite");
@@ -401,13 +1449,11 @@ async function handleImportFile(file) {
   let parsed;
   try { parsed = JSON.parse(await file.text()); }
   catch { box.innerHTML = `<div class="preview bad">Couldn't read that file as JSON.</div>`; return; }
-
   const res = validateBackup(parsed);
   if (!res.ok) {
     box.innerHTML = `<div class="preview"><p class="bad"><strong>Can't import:</strong></p><ul>${res.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>`;
     return;
   }
-
   const current = await countAll();
   const incoming = res.backup.data;
   const rows = STORE_NAMES.map((n) => `<tr><td>${n}</td><td>${(incoming[n] || []).length}</td><td>${current[n]}</td></tr>`).join("");
@@ -420,90 +1466,63 @@ async function handleImportFile(file) {
       <button class="btn btn-danger btn-block" id="imp-go">Replace all data with this backup</button>
       <button class="btn btn-block" id="imp-cancel">Cancel</button>
     </div>`;
-
   $("#imp-cancel").onclick = () => { box.innerHTML = ""; };
   $("#imp-go").onclick = async () => {
-    const ok = await confirmDialog({
-      title: "Replace all data?",
-      text: "Everything currently on this phone will be replaced by the backup file. This can't be undone (unless you keep the safety backup).",
-      okText: "Replace"
-    });
+    const ok = await confirmDialog({ title: "Replace all data?", text: "Everything currently on this phone will be replaced by the backup file. This can't be undone (unless you keep the safety backup).", okText: "Replace" });
     if (!ok) return;
     try {
       if ($("#imp-safety").checked) downloadBlob(backupBlob(await buildBackup()), `wolffit-before-import-${today()}.json`);
       await replaceAllData(incoming);
       box.innerHTML = "";
+      await loadState();
       toast("Backup restored ✓");
       refreshSettings(); refreshBanners();
-    } catch (err) {
-      console.error(err); toast("Import failed, nothing changed: " + err.message, 6000);
-    }
+    } catch (err) { console.error(err); toast("Import failed, nothing changed: " + err.message, 6000); }
   };
 }
 
 /* ---------------------------------------------------------------------
-   8. DELETE ALL DATA
+   14. DELETE ALL DATA
    --------------------------------------------------------------------- */
 async function wipeAll() {
-  const ok = await confirmDialog({
-    title: "Delete ALL data?",
-    text: "Every workout, habit and measurement on this phone will be erased. Export a backup first if you might want it back.",
-    okText: "Delete everything"
-  });
+  const ok = await confirmDialog({ title: "Delete ALL data?", text: "Every workout, habit and measurement on this phone will be erased. Your program and exercise library go back to the defaults. Export a backup first if you might want it back.", okText: "Delete everything" });
   if (!ok) return;
-  // Keep the app usable afterwards: fresh install date + default equipment.
-  await replaceAllData({
-    meta: [
-      { key: "installedAt", value: new Date().toISOString() },
-      { key: "equipment", value: DEFAULT_EQUIPMENT }
-    ]
-  });
+  const seed = seedRecords();
+  await replaceAllData({ meta: [{ key: "installedAt", value: new Date().toISOString() }, ...seed.meta], exercises: seed.exercises, programs: seed.programs });
+  await endActive();
+  await loadState();
   toast("All data deleted");
   refreshSettings(); refreshBanners();
 }
 
 /* ---------------------------------------------------------------------
-   9. SERVICE WORKER + UPDATE BAR
+   15. SERVICE WORKER + UPDATE BAR
    --------------------------------------------------------------------- */
 async function registerSW() {
   if (!("serviceWorker" in navigator)) { toast("This browser can't run offline (no service worker).", 5000); return; }
   try {
     const reg = await navigator.serviceWorker.register("sw.js");
-    // A new version may already be waiting (downloaded on a previous visit).
     if (reg.waiting && navigator.serviceWorker.controller) showUpdateBar(reg.waiting);
     reg.addEventListener("updatefound", () => {
       const nw = reg.installing;
-      nw.addEventListener("statechange", () => {
-        // "installed" + an existing controller = an update, not the first install.
-        if (nw.state === "installed" && navigator.serviceWorker.controller) showUpdateBar(nw);
-      });
+      nw.addEventListener("statechange", () => { if (nw.state === "installed" && navigator.serviceWorker.controller) showUpdateBar(nw); });
     });
-    // When the new version takes over, reload once to use the new files.
     let reloaded = false;
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (reloaded) return; reloaded = true; location.reload();
-    });
-    // Check for a new version whenever the app is opened/resumed online.
+    navigator.serviceWorker.addEventListener("controllerchange", () => { if (reloaded) return; reloaded = true; location.reload(); });
     document.addEventListener("visibilitychange", () => { if (!document.hidden && navigator.onLine) reg.update().catch(() => {}); });
-  } catch (err) {
-    console.error("SW registration failed", err);
-    toast("Offline mode failed to start: " + err.message, 6000);
-  }
+  } catch (err) { console.error("SW registration failed", err); toast("Offline mode failed to start: " + err.message, 6000); }
 }
-
 function showUpdateBar(worker) {
   if ($("#banners .banner.update")) return;
   const b = document.createElement("div");
   b.className = "banner info update";
-  b.innerHTML = `<span>Update ready. Your data is kept.</span>`;
+  b.innerHTML = `<span>Update ready. Your data is kept.${S.active ? " (Your workout in progress is saved too.)" : ""}</span>`;
   const btn = document.createElement("button");
   btn.className = "btn btn-primary"; btn.textContent = "Update";
   btn.onclick = () => worker.postMessage("SKIP_WAITING");
   b.appendChild(btn);
   $("#banners").prepend(b);
 }
-
-/** Ask the running service worker which cache version it is. */
 function getSWVersion() {
   return new Promise((resolve) => {
     const ctrl = navigator.serviceWorker && navigator.serviceWorker.controller;
@@ -516,13 +1535,50 @@ function getSWVersion() {
 }
 
 /* ---------------------------------------------------------------------
-   10. SCREEN REFRESHERS + STARTUP
+   16. HOME, SETTINGS + STARTUP
    --------------------------------------------------------------------- */
-async function refreshHome() {
+async function renderHome() {
+  const n = nextDay();
+  let html;
+  if (S.active) {
+    const done = S.active.exercises.reduce((t, e) => t + e.logged.length, 0);
+    html = `<div class="card"><h2>Workout in progress</h2><p class="muted">${esc(S.active.dayName)} · ${done} set(s) logged</p>
+      <button class="btn btn-primary btn-block btn-xl" data-act="go" data-arg="workout">Resume workout</button></div>`;
+  } else if (n) {
+    html = `<div class="card"><div class="muted small">Next workout</div><h2 style="font-size:1.4rem">${esc(n.day.name)}</h2>
+      <button class="btn btn-primary btn-block btn-xl" data-act="startWorkout" data-arg="full">Start ${esc(n.day.name)}</button>
+      <button class="btn btn-block" data-act="startWorkout" data-arg="busy">Busy Day Mode (~${dayMinutes(n.day, true)} min)</button></div>`;
+  } else html = `<div class="card"><p>No program yet.</p><button class="btn btn-block" data-act="go" data-arg="workout">Set up a program</button></div>`;
+  $("#home-next").innerHTML = html;
   renderKV($("#home-storage"), await storageRows());
 }
 
 async function refreshSettings() {
+  // Equipment summary
+  const eq = S.equipment, sum = equipSummary(eq);
+  $("#equip-card").innerHTML = `<div class="kv">
+    <span class="k">Plates</span><span class="v">${esc(sum.plates)} kg</span>
+    <span class="k">Handle + collars</span><span class="v">${fmtKg(eq.handleKg)} kg each</span>
+    <span class="k">Connector tube</span><span class="v">${fmtKg(eq.connectorKg)} kg</span>
+    <span class="k">Bench</span><span class="v">${eq.bench ? "Yes" : "No"}</span>
+    <span class="k">Max per dumbbell (pair)</span><span class="v">${fmtKg(sum.pairMax)} kg</span>
+    <span class="k">Max one dumbbell</span><span class="v">${fmtKg(sum.singleMax)} kg</span>
+    <span class="k">Max barbell</span><span class="v">${fmtKg(sum.barMax)} kg</span></div>
+    <p class="muted small">Pair loads: ${sum.pair.map(fmtKg).join(" · ")} kg</p>`;
+  // Workout settings
+  const st = S.settings;
+  $("#workout-settings").innerHTML = `
+    <label class="f"><span>Flag a stall after this many sessions without progress</span>
+      <select id="set-stall">${[2, 3, 4, 5, 6].map((n) => `<option ${n === st.stallSessions ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+    <label class="chk"><input type="checkbox" id="set-sound" ${st.sound ? "checked" : ""}> Beep when rest is over</label>
+    <label class="chk"><input type="checkbox" id="set-vib" ${st.vibrate ? "checked" : ""}> Vibrate when rest is over</label>
+    <p class="muted small">Keep-screen-on (Wake Lock): ${"wakeLock" in navigator ? "supported in this browser" : "not supported — set a long screen timeout while training"}.</p>`;
+  const saveSettings = async () => {
+    S.settings = { stallSessions: +$("#set-stall").value, sound: $("#set-sound").checked, vibrate: $("#set-vib").checked };
+    await db.setMeta("settings", S.settings); toast("Saved");
+  };
+  ["#set-stall", "#set-sound", "#set-vib"].forEach((id) => { $(id).onchange = saveSettings; });
+
   renderKV($("#persist-status"), await storageRows());
   $("#btn-persist").hidden = persistState === "granted" || persistState === "unsupported";
   $("#last-export").textContent = "Last export: " + fmtDate(await db.getMeta("lastExportAt"));
@@ -531,26 +1587,50 @@ async function refreshSettings() {
     ["App version", APP_VERSION],
     ["Offline cache", await getSWVersion()],
     ["Data schema", "v" + SCHEMA_VERSION],
+    ["Workouts logged", String(counts.sessions)],
     ["Records stored", String(Object.entries(counts).filter(([n]) => n !== "meta").reduce((s, [, c]) => s + c, 0))]
   ]);
 }
 
+ACT.editEquipment = () => {
+  const eq = S.equipment;
+  openSheet(`<h2>Equipment</h2>
+    <div class="grid2">
+      <label class="f"><span>One handle + 2 collars (kg)</span><input type="number" id="eq-handle" step="0.05" min="0" value="${eq.handleKg}" inputmode="decimal"></label>
+      <label class="f"><span>Connector tube (kg)</span><input type="number" id="eq-conn" step="0.05" min="0" value="${eq.connectorKg}" inputmode="decimal"></label>
+    </div>
+    <h3>Plates (weight × how many you own)</h3>
+    <div id="eq-plates">${eq.plates.map((p) => plateRow(p.kg, p.count)).join("")}</div>
+    <button class="btn btn-block" data-act="addPlateRow">+ Add plate size</button>
+    <label class="chk"><input type="checkbox" id="eq-bench" ${eq.bench ? "checked" : ""}> I have a bench</label>
+    <p class="muted small">Tip: weigh a handle with its collars on a kitchen or bathroom scale for exact numbers.</p>
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="saveEquipment">Save</button></div>`);
+};
+function plateRow(kg = "", count = "") {
+  return `<div class="grid3 plate-row"><input type="number" class="pk" step="0.25" min="0" value="${kg}" placeholder="kg" inputmode="decimal">
+    <input type="number" class="pc" step="1" min="0" value="${count}" placeholder="count" inputmode="numeric">
+    <button class="btn btn-sm btn-ghost" onclick="this.parentElement.remove()">Remove</button></div>`;
+}
+ACT.addPlateRow = () => $("#eq-plates").insertAdjacentHTML("beforeend", plateRow());
+ACT.saveEquipment = async () => {
+  const plates = [...document.querySelectorAll(".plate-row")].map((r) => ({ kg: parseFloat(r.querySelector(".pk").value), count: parseInt(r.querySelector(".pc").value, 10) }))
+    .filter((p) => p.kg > 0 && p.count > 0).sort((a, b) => b.kg - a.kg);
+  const eq = { ...S.equipment, handleKg: Math.max(0, parseFloat($("#eq-handle").value) || 0), connectorKg: Math.max(0, parseFloat($("#eq-conn").value) || 0), plates, bench: $("#eq-bench").checked };
+  await db.setMeta("equipment", eq); closeSheet(); await loadState(); refreshSettings(); toast("Equipment saved");
+};
+
 function updateOnlinePill() { $("#offline-pill").hidden = navigator.onLine; }
 
 async function start() {
-  // Wire up buttons
   $("#btn-export").onclick = exportJSON;
   $("#btn-csv").onclick = exportCSV;
   $("#btn-import").onclick = () => $("#file-import").click();
   $("#file-import").onchange = (e) => { const f = e.target.files[0]; if (f) handleImportFile(f); e.target.value = ""; };
   $("#btn-wipe").onclick = wipeAll;
-  $("#btn-persist").onclick = async () => { await requestPersistence(); refreshSettings(); toast(persistState === "granted" ? "Persistent storage granted" : "Browser still says no — see guide"); };
-
-  // Show "Share" only if this browser can share files.
+  $("#btn-persist").onclick = async () => { await requestPersistence(); refreshSettings(); toast(persistState === "granted" ? "Persistent storage granted" : "Browser still says no — keep exporting"); };
   try {
     if (navigator.canShare && navigator.canShare({ files: [new File(["{}"], "t.json", { type: "application/json" })] })) {
-      $("#btn-share").hidden = false;
-      $("#btn-share").onclick = shareBackup;
+      $("#btn-share").hidden = false; $("#btn-share").onclick = shareBackup;
     }
   } catch { /* not supported */ }
 
@@ -558,20 +1638,16 @@ async function start() {
   window.addEventListener("offline", updateOnlinePill);
   updateOnlinePill();
 
-  try {
-    await openDB();
-  } catch (err) {
+  try { await openDB(); await loadState(); }
+  catch (err) {
     console.error(err);
     document.body.insertAdjacentHTML("afterbegin", `<div class="banner">Database failed to open: ${esc(err.message)}. Check that Brave isn't in a Private tab.</div>`);
     return;
   }
-
-  // Equipment summary on the Workout tab
-  const eq = await db.getMeta("equipment", DEFAULT_EQUIPMENT);
-  $("#equip-summary").textContent = `${eq.dumbbellSetTotalKg} kg adjustable set${eq.convertsToBarbell ? " (converts to barbell)" : ""}, ${eq.bench ? "bench" : "no bench"}.`;
-
   await requestPersistence();
   window.addEventListener("hashchange", showView);
+  // A workout was in progress when the app closed? Go straight back to it.
+  if (S.active && !location.hash) location.hash = "workout";
   showView();
   refreshBanners();
   registerSW();

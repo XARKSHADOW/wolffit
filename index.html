@@ -25,16 +25,13 @@
 
   <!-- ============ VIEWS ============
        Only one <section> is visible at a time. The bottom nav changes the
-       URL hash (#home, #workout ...) and app.js shows the matching view. -->
+       URL hash (#home, #workout ...) and app.js shows the matching view.
+       Most content is drawn by the render…() functions in app.js. -->
   <main id="main">
 
-    <!-- HOME / DASHBOARD (filled in properly in Phase 4) -->
+    <!-- HOME (full dashboard in Phase 4) -->
     <section class="view" id="view-home" data-title="Home">
-      <div class="card">
-        <h2>Next workout</h2>
-        <p class="muted">Workout features arrive in Phase 2.</p>
-        <button class="btn btn-primary btn-block" disabled>Start next workout</button>
-      </div>
+      <div id="home-next"></div>
       <div class="card">
         <h2>Today's habits</h2>
         <p class="muted">Habit tracker arrives in Phase 3.</p>
@@ -45,14 +42,8 @@
       </div>
     </section>
 
-    <!-- WORKOUT (Phase 2) -->
-    <section class="view" id="view-workout" data-title="Workout" hidden>
-      <div class="card">
-        <h2>Workout</h2>
-        <p class="muted">Program builder, exercise library, Active Workout Mode and Busy Day Mode arrive in Phase 2.</p>
-        <p class="muted small">Equipment saved for planning: <span id="equip-summary"></span></p>
-      </div>
-    </section>
+    <!-- WORKOUT: Today / Program / Library, or the Active Workout screen -->
+    <section class="view" id="view-workout" data-title="Workout" hidden></section>
 
     <!-- HABITS (Phase 3) -->
     <section class="view" id="view-habits" data-title="Habits" hidden>
@@ -62,16 +53,22 @@
       </div>
     </section>
 
-    <!-- HISTORY (Phase 2) -->
-    <section class="view" id="view-history" data-title="History" hidden>
-      <div class="card">
-        <h2>History</h2>
-        <p class="muted">Session calendar, progress charts and body metrics arrive in Phase 2.</p>
-      </div>
-    </section>
+    <!-- HISTORY: Calendar / Progress / Volume / Body -->
+    <section class="view" id="view-history" data-title="History" hidden></section>
 
-    <!-- SETTINGS / DATA SAFETY (Phase 1 – working now) -->
+    <!-- SETTINGS / DATA SAFETY -->
     <section class="view" id="view-settings" data-title="Settings" hidden>
+
+      <div class="card">
+        <h2>Equipment</h2>
+        <div id="equip-card"></div>
+        <button class="btn btn-block" data-act="editEquipment">Edit equipment</button>
+      </div>
+
+      <div class="card">
+        <h2>Workout settings</h2>
+        <div id="workout-settings"></div>
+      </div>
 
       <div class="card">
         <h2>Storage safety</h2>
@@ -116,7 +113,7 @@
   <!-- ============ BOTTOM NAV (thumb zone) ============ -->
   <nav class="bottomnav" aria-label="Main">
     <a href="#home" data-view="home"><span class="ico" aria-hidden="true">⌂</span>Home</a>
-    <a href="#workout" data-view="workout"><span class="ico" aria-hidden="true">🏋</span>Workout</a>
+    <a href="#workout" data-view="workout"><span class="ico" aria-hidden="true">◆</span>Workout</a>
     <a href="#habits" data-view="habits"><span class="ico" aria-hidden="true">✓</span>Habits</a>
     <a href="#history" data-view="history"><span class="ico" aria-hidden="true">▤</span>History</a>
     <a href="#settings" data-view="settings"><span class="ico" aria-hidden="true">⚙</span>Settings</a>
@@ -133,6 +130,9 @@
       </div>
     </form>
   </dialog>
+
+  <!-- ============ SHEET: one reusable pop-up for forms and pickers ============ -->
+  <dialog id="sheet"><div id="sheet-body"></div></dialog>
 
   <!-- Toast message (small popup at bottom) -->
   <div id="toast" role="status" aria-live="polite"></div>

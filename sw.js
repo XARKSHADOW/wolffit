@@ -18,7 +18,7 @@
    so updates cannot wipe them.
    ===================================================================== */
 
-const VERSION = "wolffit-v1.0.0";
+const VERSION = "wolffit-v2.0.0";
 
 // Every file the app needs to run offline. Add new files here.
 const APP_FILES = [
