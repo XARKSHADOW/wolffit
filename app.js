@@ -27,13 +27,13 @@
    --------------------------------------------------------------------- */
 
 // Shown in Settings > About. Keep in step with VERSION in sw.js.
-const APP_VERSION = "2.0.0";
+const APP_VERSION = "2.1.0";
 
 // DATA SCHEMA VERSION = IndexedDB version number.
 // Rule: when a future phase changes how data is stored, bump this by 1 and
 // add a matching entry in MIGRATIONS (and EXPORT_MIGRATIONS for old backup
 // files). Never edit an old migration.
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const DB_NAME = "wolffit";
 
@@ -124,6 +124,21 @@ const SEED_PROGRAM_DAYS = [
 ];
 const SEED_PROGRAM_ID = "prog-upper-lower";
 
+/* WEEKLY SCHEDULE. week[0] = Monday … week[6] = Sunday; each slot holds a
+   day id from the program, or null for a rest day.
+   Default for 4 days: Mon Upper A, Tue Lower A, Wed rest, Thu Upper B,
+   Fri Lower B, Sat + Sun rest. Upper and lower alternate so the same
+   muscles get ~48 h to recover. */
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const SLOT_ORDER = [0, 1, 3, 4, 2, 5, 6];   // where day 1, 2, 3 … go when building a default week
+
+/** A sensible default schedule for any program. */
+function defaultSchedule(program) {
+  const week = [null, null, null, null, null, null, null];
+  program.days.slice(0, 7).forEach((d, i) => { week[SLOT_ORDER[i]] = d.id; });
+  return { mode: "weekly", week };
+}
+
 /** Build the seed records (used by migration 2, delete-all and old-backup import). */
 function seedRecords() {
   const exercises = SEED_EXERCISES.map(([id, name, muscle, equipment, compound, cues, notes]) =>
@@ -137,6 +152,7 @@ function seedRecords() {
       items: items.map(([exerciseId, sets, repMin, repMax, restSec, busy]) => ({ exerciseId, sets, repMin, repMax, restSec, busy }))
     }))
   };
+  program.schedule = defaultSchedule(program);
   const meta = [
     { key: "equipment", value: DEFAULT_EQUIPMENT },
     { key: "settings", value: DEFAULT_SETTINGS },
@@ -172,8 +188,17 @@ const MIGRATIONS = {
     seed.exercises.forEach((r) => tx.objectStore("exercises").put(r));
     seed.programs.forEach((r) => tx.objectStore("programs").put(r));
     seed.meta.forEach((r) => tx.objectStore("meta").put(r));
+  },
+  3(db, tx) {
+    // Phase 2.1: every program gets a weekly schedule with rest days.
+    tx.objectStore("programs").openCursor().onsuccess = (e) => {
+      const c = e.target.result;
+      if (!c) return;
+      if (!c.value.schedule) { const p = c.value; p.schedule = defaultSchedule(p); c.update(p); }
+      c.continue();
+    };
   }
-  // 3(db, tx) { … future change goes here … }
+  // 4(db, tx) { … future change goes here … }
 };
 
 /* BACKUP FILES from older versions are upgraded step by step before import. */
@@ -184,6 +209,10 @@ const EXPORT_MIGRATIONS = {
     if (!data.programs || !data.programs.length) data.programs = seed.programs;
     const meta = (data.meta || []).filter((m) => !["equipment", "settings", "rotation"].includes(m.key));
     data.meta = meta.concat(seed.meta);
+    return data;
+  },
+  3(data) {
+    (data.programs || []).forEach((p) => { if (!p.schedule && Array.isArray(p.days)) p.schedule = defaultSchedule(p); });
     return data;
   }
 };
@@ -540,34 +569,105 @@ function renderWorkout() {
 }
 ACT.wTab = (d) => { S.workoutTab = d.arg; renderWorkout(); };
 
+/** What should happen today? Works for both schedule modes.
+ *  Weekly mode: this week's planned sessions form a queue in order. A
+ *  missed session slides to the next training day (or can be caught up on a
+ *  rest day). The queue starts fresh every Monday.
+ *  Returns { program, mode, status: "train"|"rest"|"done"|"weekdone"|"none",
+ *            day, index, doneToday, nextText, week:[…] } */
+function planToday() {
+  const program = activeProgram();
+  if (!program || !program.days.length) return { status: "none" };
+  const sched = program.schedule || defaultSchedule(program);
+  const doneToday = S.sessions.filter((s) => s.date === today());
+  const idxOf = (dayId) => program.days.findIndex((d) => d.id === dayId);
+
+  if (sched.mode === "rotation") {
+    const n = nextDay();
+    return { program, mode: "rotation", status: doneToday.length ? "done" : "train", day: n.day, index: n.index, doneToday,
+             nextText: `Next in rotation: ${n.day.name}` };
+  }
+
+  const ws = weekStart(new Date());
+  const todayIdx = (new Date().getDay() + 6) % 7;
+  const week = sched.week.map((id) => (id && idxOf(id) !== -1 ? id : null));
+  const thisWeek = S.sessions.filter((s) => s.programId === program.id && s.date >= ymd(ws) && s.date <= ymd(addDays(ws, 6)));
+  // Queue = planned day ids (Mon→Sun) minus the ones already done this week.
+  const doneIds = thisWeek.map((s) => s.dayId);
+  const queue = week.filter(Boolean).filter((id) => { const k = doneIds.indexOf(id); if (k >= 0) { doneIds.splice(k, 1); return false; } return true; });
+  const strip = week.map((id, i) => {
+    const date = ymd(addDays(ws, i));
+    return { label: WEEKDAYS[i], date, planned: id ? program.days[idxOf(id)].name : null,
+             done: S.sessions.filter((s) => s.date === date).map((s) => s.dayName), isToday: i === todayIdx };
+  });
+  const dayFor = (id) => ({ day: program.days[idxOf(id)], index: idxOf(id) });
+  // When is the next training slot after today (this week)?
+  let nextText = "";
+  if (queue.length) {
+    const slot = week.findIndex((id, i) => i > todayIdx && id);
+    const first = week.find(Boolean);
+    nextText = slot !== -1
+      ? `Next: ${dayFor(queue[doneToday.length ? 0 : Math.min(1, queue.length - 1)]).day.name} on ${WEEKDAYS[slot]}`
+      : `Next: ${dayFor(first).day.name} on ${WEEKDAYS[week.indexOf(first)]} (new week). ${queue.length} missed session(s) can still be caught up on a rest day before then.`;
+  } else {
+    const first = week.find(Boolean);
+    nextText = first ? `Next: ${dayFor(first).day.name} on ${WEEKDAYS[week.indexOf(first)]} (next week)` : "";
+  }
+  const base = { program, mode: "weekly", week: strip, doneToday, queue, nextText };
+  if (doneToday.length) return { ...base, status: "done", ...(queue[0] ? dayFor(queue[0]) : dayFor(week.find(Boolean))) };
+  if (!queue.length) return { ...base, status: "weekdone", ...dayFor(week.find(Boolean)) };
+  const missed = week.slice(0, todayIdx).filter(Boolean).length > thisWeek.length;   // more planned before today than done
+  return { ...base, status: week[todayIdx] ? "train" : "rest", catchUp: !week[todayIdx] && missed, plannedToday: week[todayIdx], ...dayFor(queue[0]) };
+}
+
+/** Start buttons + "different day" picker. */
+function startButtonsHTML(plan, primary = true) {
+  const { day, index, program } = plan;
+  const others = program.days.map((d, i) => `<option value="${i}" ${i === index ? "selected" : ""}>${esc(d.name)}</option>`).join("");
+  return `<button class="btn ${primary ? "btn-primary btn-xl" : ""} btn-block" data-act="startWorkout" data-arg="full">Start ${esc(day.name)} (~${dayMinutes(day, false)} min)</button>
+    <button class="btn btn-block" data-act="startWorkout" data-arg="busy">Busy Day Mode (~${dayMinutes(day, true)} min)</button>
+    <label class="f"><span>Or pick a different session</span><select id="pick-day">${others}</select></label>`;
+}
+
 function todayHTML() {
-  const n = nextDay();
-  if (!n) return `<div class="card"><p>No program yet. Create one in the Program tab.</p></div>`;
-  const { program, day, index } = n;
-  const lastSession = S.sessions[0];
+  const plan = planToday();
+  if (plan.status === "none") return `<div class="card"><p>No program yet. Create one in the Program tab.</p></div>`;
+  const { day, program } = plan;
+  let main;
+  const anyway = (label) => `<details><summary class="muted">${label}</summary>${startButtonsHTML(plan, false)}</details>`;
+  if (plan.status === "done") {
+    main = `<h2 style="font-size:1.4rem">✓ Done for today</h2>
+      <p>${plan.doneToday.map((s) => esc(s.dayName)).join(" + ")} logged. Recover: eat protein, sleep, walk.</p>
+      <p class="muted">${esc(plan.nextText)}</p>${anyway("Train again anyway")}`;
+  } else if (plan.status === "rest") {
+    main = `<h2 style="font-size:1.4rem">Rest day</h2>
+      <p class="muted">Muscles grow while you recover. A walk or your step goal still counts.</p>
+      ${plan.catchUp ? `<p class="warn">You missed ${esc(day.name)} this week. Catch it up today?</p>${startButtonsHTML(plan, false)}` : anyway("Train anyway")}`;
+  } else if (plan.status === "weekdone") {
+    main = `<h2 style="font-size:1.4rem">Week complete 💪</h2><p class="muted">All planned sessions done. ${esc(plan.nextText)}</p>${anyway("Train anyway")}`;
+  } else {
+    main = `<div class="muted small">${plan.mode === "weekly" ? "Today" : "Next in rotation"} · ${esc(program.name)}</div>
+      <h2 style="font-size:1.4rem">${esc(day.name)}</h2>
+      ${plan.mode === "weekly" && plan.plannedToday && plan.plannedToday !== day.id ? `<p class="muted small">Missed earlier this week, so it comes before today's planned ${esc(program.days.find((d) => d.id === plan.plannedToday).name)}. Order stays upper/lower.</p>` : ""}
+      ${startButtonsHTML(plan)}`;
+  }
+  const strip = plan.week ? `<div class="card"><div class="week">${plan.week.map((w) => `<div class="wd ${w.isToday ? "today" : ""} ${w.done.length ? "done" : ""}">
+      <div class="muted small">${w.label}</div><div class="wn">${w.done.length ? "✓" : w.planned ? esc(w.planned.replace(/^(Upper|Lower)\s*/, (m) => m[0])) : "–"}</div></div>`).join("")}</div>
+      <p class="muted small" style="margin:6px 0 0">${plan.queue.length} of ${plan.week.filter((w) => w.planned).length} sessions left this week</p></div>` : "";
   const items = day.items.map((it) => {
     const ex = S.exById[it.exerciseId];
     if (!ex) return "";
     return `<li><div class="grow"><div class="title">${esc(ex.name)} ${it.busy ? '<span class="tag acc">busy</span>' : ""}</div>
       <div class="sub">${it.sets} × ${it.repMin}–${it.repMax} · rest ${it.restSec}s</div></div></li>`;
   }).join("");
-  const others = program.days.map((d, i) => `<option value="${i}" ${i === index ? "selected" : ""}>${esc(d.name)}</option>`).join("");
-  return `
-    <div class="card">
-      <div class="muted small">Next in rotation · ${esc(program.name)}</div>
-      <h2 style="font-size:1.4rem">${esc(day.name)}</h2>
-      ${lastSession ? `<p class="muted small">Last workout: ${esc(lastSession.dayName)} on ${fmtDay(lastSession.date)}</p>` : `<p class="muted small">No workouts logged yet.</p>`}
-      <button class="btn btn-primary btn-block btn-xl" data-act="startWorkout" data-arg="full">Start ${esc(day.name)} (~${dayMinutes(day, false)} min)</button>
-      <button class="btn btn-block" data-act="startWorkout" data-arg="busy">Busy Day Mode (~${dayMinutes(day, true)} min)</button>
-      <label class="f"><span>Or do a different day (rotation continues from there)</span>
-        <select id="pick-day">${others}</select></label>
-    </div>
-    <div class="card"><h2>Plan</h2><ul class="list">${items}</ul></div>`;
+  return `${strip}<div class="card">${main}</div>
+    <div class="card"><h2>${plan.status === "train" ? "Plan" : "Next session: " + esc(day.name)}</h2><ul class="list">${items}</ul></div>`;
 }
 
-ACT.startWorkout = async (d) => {
-  const n = nextDay();
-  const sel = $("#pick-day");
+ACT.startWorkout = async (d, el) => {
+  const n = planToday();
+  // Use the picker next to the button that was tapped (if any).
+  const sel = el && el.parentElement ? el.parentElement.querySelector("#pick-day") : null;
   const index = sel ? +sel.value : n.index;
   const day = n.program.days[index];
   const busy = d.arg === "busy";
@@ -620,8 +720,23 @@ function programHTML() {
       </div>
       ${S.programs.length > 1 ? `<button class="btn btn-block btn-ghost" data-act="delProgram">Delete this program</button>` : ""}
     </div>
+    ${scheduleHTML(p)}
     ${days}
     <button class="btn btn-block" data-act="addDay">+ Add day</button>`;
+}
+
+/** Schedule editor: weekly (fixed weekdays + rest days) or rotation. */
+function scheduleHTML(p) {
+  const sc = p.schedule || defaultSchedule(p);
+  const rows = sc.mode === "weekly" ? WEEKDAYS.map((wd, i) => `<label class="row f"><span style="width:44px">${wd}</span>
+      <select class="grow" data-wd="${i}" id="wd-${i}"><option value="">Rest</option>${p.days.map((d) => `<option value="${d.id}" ${sc.week[i] === d.id ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select></label>`).join("") : "";
+  const n = sc.mode === "weekly" ? sc.week.filter(Boolean).length : p.days.length;
+  return `<div class="card"><h2>Schedule</h2>
+    <label class="f"><span>How sessions are planned</span><select id="sched-mode">
+      <option value="weekly" ${sc.mode === "weekly" ? "selected" : ""}>Weekly: fixed days + rest days</option>
+      <option value="rotation" ${sc.mode === "rotation" ? "selected" : ""}>Rotation: next session whenever you train</option></select></label>
+    ${rows}
+    <p class="muted small">${sc.mode === "weekly" ? `${n} training day(s) a week. A missed session moves to your next training day, or you can catch it up on a rest day. Each Monday starts fresh.` : "No fixed days: the app always offers the next session in order. Good for very unpredictable weeks."}</p></div>`;
 }
 
 async function saveProgram(p) { await db.put("programs", p); await loadState(); renderWorkout(); }
@@ -630,6 +745,12 @@ const editingProgram = () => S.programs.find((x) => x.id === S.editProgramId);
 document.addEventListener("change", (e) => {
   if (e.target.id === "prog-pick") { S.editProgramId = e.target.value; renderWorkout(); }
   if (e.target.id === "hist-ex") { S.progressEx = e.target.value; renderHistory(); }
+  if (e.target.id === "sched-mode" || e.target.dataset.wd !== undefined) {
+    const p = editingProgram(); const sc = p.schedule || defaultSchedule(p);
+    if (e.target.id === "sched-mode") sc.mode = e.target.value;
+    else sc.week[+e.target.dataset.wd] = e.target.value || null;
+    p.schedule = sc; saveProgram(p).then(() => toast("Schedule saved"));
+  }
 });
 
 ACT.activateProgram = async () => {
@@ -657,6 +778,7 @@ ACT.createProgram = async () => {
   const copy = $("#np-copy").checked && src;
   const p = { id: newId(), name: sheetText() || "My program",
     days: copy ? JSON.parse(JSON.stringify(src.days)).map((d) => ({ ...d, id: newId() })) : [{ id: newId(), name: "Day 1", items: [] }] };
+  p.schedule = defaultSchedule(p);
   S.editProgramId = p.id; closeSheet(); await saveProgram(p);
 };
 ACT.delProgram = async () => {
@@ -676,6 +798,7 @@ ACT.delDay = async (d) => {
   const p = editingProgram(); const day = p.days[+d.arg];
   if (!(await confirmDialog({ title: "Delete day?", text: `"${day.name}" and its exercise list will be removed from this program.` }))) return;
   p.days.splice(+d.arg, 1);
+  if (p.schedule) p.schedule.week = p.schedule.week.map((id) => (id === day.id ? null : id));
   if (S.rotation && S.rotation.programId === p.id) await db.setMeta("rotation", { ...S.rotation, nextIndex: 0 });
   await saveProgram(p);
 };
@@ -828,7 +951,8 @@ function renderActive() {
     : "<b>Last time:</b> never done — this session sets your baseline.";
   const logged = e.logged.map((st, i) => `<div class="s"><span>Set ${i + 1}: <b>${bw ? "" : fmtKg(st.weight) + " kg × "}${st.reps}</b>${st.rpe ? ` · RPE ${st.rpe}` : ""}
     ${st.pr && st.pr.length ? `<span class="pr"> 🏆 ${esc(st.pr[0])}</span>` : ""}</span>
-    <button class="btn btn-sm btn-ghost" data-act="delSet" data-arg="${i}">✕</button></div>`).join("");
+    <span><button class="btn btn-sm btn-ghost" data-act="editSet" data-arg="${i}">Edit</button>
+    <button class="btn btn-sm btn-ghost" data-act="delSet" data-arg="${i}">✕</button></span></div>`).join("");
   const unitNote = e.equipment === "dbPair" ? "per dumbbell" : e.equipment === "barbell" ? "whole bar" : "kg";
 
   $("#view-workout").innerHTML = `
@@ -864,7 +988,10 @@ function renderActive() {
         <button class="btn" data-act="restAdd" data-arg="15">+15</button>
         <button class="btn btn-primary" data-act="restSkip">Skip</button>
       </div>
-      <button class="btn btn-primary btn-block btn-xl" data-act="logSet">Log set ${doneSets + 1}</button>
+      ${doneSets >= e.sets && !dr.extra
+        ? `<button class="btn btn-block btn-xl" disabled>All ${e.sets} sets done ✓</button>
+           <button class="btn btn-block btn-ghost" data-act="extraSet">+ Add an extra set</button>`
+        : `<button class="btn btn-primary btn-block btn-xl" data-act="logSet">${dr.extra ? "Log extra set" : `Log set ${doneSets + 1} of ${e.sets}`}</button>`}
       <div class="grid3">
         <button class="btn" data-act="goEx" data-arg="${s.current - 1}" ${s.current === 0 ? "disabled" : ""}>‹ Prev</button>
         <button class="btn" data-act="swapEx">Swap</button>
@@ -907,6 +1034,8 @@ ACT.logSet = async () => {
   const e = curEx(); const ex = S.exById[e.exerciseId] || { id: e.exerciseId, equipment: e.equipment };
   const dr = draftFor(S.active.current);
   if (!dr.reps) { toast("Set reps first"); return; }
+  if (e.logged.length >= e.sets && !dr.extra) return;   // target reached: use "Add an extra set"
+  dr.extra = false;
   const set = { weight: e.equipment === "bodyweight" ? null : dr.weight, reps: dr.reps, rpe: dr.rpe ? +dr.rpe : null };
   set.pr = checkPRs(set, ex, e.logged);
   e.logged.push(set);
@@ -921,6 +1050,31 @@ ACT.logSet = async () => {
   }
   startRest(e.restSec);
   renderActive();
+};
+
+ACT.extraSet = () => { draftFor(S.active.current).extra = true; renderActive(); };
+
+/** Edit a set you already logged (e.g. forgot the RPE). */
+ACT.editSet = (d) => {
+  const e = curEx(), st = e.logged[+d.arg], bw = e.equipment === "bodyweight";
+  const loads = loadOptions(e.equipment);
+  if (!bw && st.weight != null && !loads.includes(st.weight)) loads.push(st.weight);
+  openSheet(`<h2>Edit set ${+d.arg + 1}</h2><p class="muted small">${esc(e.name)}</p>
+    ${bw ? "" : `<label class="f"><span>Weight (kg${e.equipment === "dbPair" ? " per dumbbell" : ""})</span><select id="es-w">${loads.sort((a, b) => a - b).map((w) => `<option value="${w}" ${w === st.weight ? "selected" : ""}>${fmtKg(w)} kg</option>`).join("")}</select></label>`}
+    <label class="f"><span>${e.exerciseId === "ex-plank" ? "Seconds" : "Reps"}</span><input type="number" id="es-r" min="1" max="300" value="${st.reps}" inputmode="numeric"></label>
+    <label class="f"><span>RPE (optional)</span><select id="es-rpe"><option value="">—</option>${[6, 7, 7.5, 8, 8.5, 9, 9.5, 10].map((r) => `<option ${st.rpe === r ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="saveSet" data-arg="${d.arg}">Save</button></div>`);
+};
+ACT.saveSet = async (d) => {
+  const i = +d.arg, e = curEx(), st = e.logged[i];
+  const reps = parseInt($("#es-r").value, 10);
+  if (!(reps > 0)) { toast("Enter reps"); return; }
+  if ($("#es-w")) st.weight = parseFloat($("#es-w").value);
+  st.reps = reps;
+  st.rpe = $("#es-rpe").value ? +$("#es-rpe").value : null;
+  const ex = S.exById[e.exerciseId] || { id: e.exerciseId, equipment: e.equipment };
+  st.pr = checkPRs(st, ex, e.logged.slice(0, i));          // re-check records with the new numbers
+  closeSheet(); await saveActive(); renderActive(); toast("Set updated");
 };
 
 ACT.delSet = async (d) => {
@@ -1000,7 +1154,7 @@ function showSummary(rec) {
     ${rec.prs.length ? `<h3>🏆 Personal records</h3><ul>${rec.prs.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : `<p class="muted">No PRs this time. Consistency is what builds muscle.</p>`}
     <h3>Logged</h3><ul class="list">${rec.exercises.map((e) => `<li><div class="grow"><div class="title">${esc(e.name)}</div>
       <div class="sub">${e.sets.map((st) => (st.weight != null ? fmtKg(st.weight) + "×" : "") + st.reps).join(", ")}</div></div></li>`).join("")}</ul>
-    <p class="muted small">Next in rotation: ${esc(nextDay() ? nextDay().day.name : "—")}</p>
+    <p class="muted small">${esc(planToday().nextText || "")}</p>
     <div class="sheet-actions"><span></span><button class="btn btn-primary" data-act="closeSheet">Done</button></div>`);
 }
 
@@ -1538,16 +1692,19 @@ function getSWVersion() {
    16. HOME, SETTINGS + STARTUP
    --------------------------------------------------------------------- */
 async function renderHome() {
-  const n = nextDay();
+  const n = planToday();
   let html;
   if (S.active) {
     const done = S.active.exercises.reduce((t, e) => t + e.logged.length, 0);
     html = `<div class="card"><h2>Workout in progress</h2><p class="muted">${esc(S.active.dayName)} · ${done} set(s) logged</p>
       <button class="btn btn-primary btn-block btn-xl" data-act="go" data-arg="workout">Resume workout</button></div>`;
-  } else if (n) {
-    html = `<div class="card"><div class="muted small">Next workout</div><h2 style="font-size:1.4rem">${esc(n.day.name)}</h2>
-      <button class="btn btn-primary btn-block btn-xl" data-act="startWorkout" data-arg="full">Start ${esc(n.day.name)}</button>
-      <button class="btn btn-block" data-act="startWorkout" data-arg="busy">Busy Day Mode (~${dayMinutes(n.day, true)} min)</button></div>`;
+  } else if (n && n.status !== "none") {
+    const title = { train: n.day.name, rest: "Rest day", done: "✓ Done for today", weekdone: "Week complete 💪" }[n.status];
+    const sub = { train: "Today's workout", rest: n.catchUp ? `Missed ${n.day.name} this week. Catch up?` : "Recover. A walk counts.", done: n.nextText, weekdone: n.nextText }[n.status];
+    html = `<div class="card"><div class="muted small">${esc(sub)}</div><h2 style="font-size:1.4rem">${esc(title)}</h2>
+      ${n.status === "train" || n.catchUp ? `<button class="btn btn-primary btn-block btn-xl" data-act="startWorkout" data-arg="full">Start ${esc(n.day.name)}</button>
+      <button class="btn btn-block" data-act="startWorkout" data-arg="busy">Busy Day Mode (~${dayMinutes(n.day, true)} min)</button>`
+      : `<button class="btn btn-block" data-act="go" data-arg="workout">See the week</button>`}</div>`;
   } else html = `<div class="card"><p>No program yet.</p><button class="btn btn-block" data-act="go" data-arg="workout">Set up a program</button></div>`;
   $("#home-next").innerHTML = html;
   renderKV($("#home-storage"), await storageRows());

@@ -212,3 +212,11 @@ canvas.chart { width: 100%; height: 200px; display: block; }
 .big { font-size: 1.6rem; font-weight: 700; }
 .stat { background: var(--card-2); border-radius: 10px; padding: 10px; text-align: center; }
 .stat .muted { font-size: .8rem; }
+
+/* ---------- Week strip (Phase 2.1) ---------- */
+.week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+.week .wd { background: var(--card-2); border-radius: 10px; padding: 6px 0; }
+.week .wd.today { outline: 2px solid var(--text); }
+.week .wd.done { background: #30a46c33; }
+.week .wn { font-weight: 700; font-size: .9rem; }
+details summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }

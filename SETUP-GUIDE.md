@@ -193,3 +193,23 @@ Open WolfFit while online. Within a minute you'll see **"Update ready"**. Tap **
 - The handle and connector weights are estimates (1.5 kg and 0.5 kg). Weigh them for exact numbers.
 - "Max one dumbbell 18.5 kg" assumes every plate fits on one 35 cm handle. It may not physically fit. [Speculative]
 - The "Workout done" habit gets ticked automatically once Phase 3 adds habits.
+
+---
+
+# Phase 2.1: weekly schedule + set fixes (app v2.1.0, data schema v3)
+
+Update the same way: open the app online, then tap **Update**. Data is kept (migration v2 → v3 adds a schedule to each program).
+
+## What changed
+- **Weekly schedule with rest days.** Default: **Mon Upper A · Tue Lower A · Wed rest · Thu Upper B · Fri Lower B · Sat/Sun rest**. Change it in Workout → Program → Schedule, or switch to *Rotation* (no fixed days).
+- **One session per day.** After you finish, Today and Home show **"✓ Done for today"** and when the next session is. ("Train again anyway" is hidden under a fold.)
+- **Missed sessions slide.** Miss Monday and Tuesday offers Upper A, so the order stays upper/lower. On a rest day the app offers to catch up a missed session. Every Monday starts a fresh week.
+- **Log set locks** when the target sets are done ("All 3 sets done ✓"). If you really want another, tap **+ Add an extra set**.
+- **Edit a logged set:** the **Edit** button next to each set changes weight, reps or RPE, and PRs are re-checked.
+
+## Phase 2.1 test checklist
+- [ ] After updating, Workout → Today shows the Mon–Sun strip. Today (Friday) shows ✓ if you already trained today
+- [ ] Program → Schedule: set a day to Rest and back. Switch to Rotation and back to Weekly
+- [ ] In a workout, finish all sets of an exercise: Log set greys out, and "+ Add an extra set" works
+- [ ] Edit a logged set and add the RPE: the row updates
+- [ ] On a rest day (Wed/Sat/Sun), the app says Rest day, or offers a catch-up if you missed one
