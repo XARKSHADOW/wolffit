@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- viewport-fit=cover lets the app use the full screen on notched phones -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121418">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Offline workout log and habit tracker. All data stays on this phone.">
+  <title>WolfFit</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- ============ TOP BAR ============ -->
+  <header class="topbar">
+    <h1 id="view-title">Home</h1>
+    <span id="offline-pill" class="pill" hidden>Offline</span>
+  </header>
+
+  <!-- Banners (update ready / backup reminder) are inserted here by app.js -->
+  <div id="banners"></div>
+
+  <!-- ============ VIEWS ============
+       Only one <section> is visible at a time. The bottom nav changes the
+       URL hash (#home, #workout ...) and app.js shows the matching view. -->
+  <main id="main">
+
+    <!-- HOME / DASHBOARD (filled in properly in Phase 4) -->
+    <section class="view" id="view-home" data-title="Home">
+      <div class="card">
+        <h2>Next workout</h2>
+        <p class="muted">Workout features arrive in Phase 2.</p>
+        <button class="btn btn-primary btn-block" disabled>Start next workout</button>
+      </div>
+      <div class="card">
+        <h2>Today's habits</h2>
+        <p class="muted">Habit tracker arrives in Phase 3.</p>
+      </div>
+      <div class="card">
+        <h2>Data on this phone</h2>
+        <div id="home-storage" class="kv"></div>
+      </div>
+    </section>
+
+    <!-- WORKOUT (Phase 2) -->
+    <section class="view" id="view-workout" data-title="Workout" hidden>
+      <div class="card">
+        <h2>Workout</h2>
+        <p class="muted">Program builder, exercise library, Active Workout Mode and Busy Day Mode arrive in Phase 2.</p>
+        <p class="muted small">Equipment saved for planning: <span id="equip-summary"></span></p>
+      </div>
+    </section>
+
+    <!-- HABITS (Phase 3) -->
+    <section class="view" id="view-habits" data-title="Habits" hidden>
+      <div class="card">
+        <h2>Habits</h2>
+        <p class="muted">Habit tracker arrives in Phase 3.</p>
+      </div>
+    </section>
+
+    <!-- HISTORY (Phase 2) -->
+    <section class="view" id="view-history" data-title="History" hidden>
+      <div class="card">
+        <h2>History</h2>
+        <p class="muted">Session calendar, progress charts and body metrics arrive in Phase 2.</p>
+      </div>
+    </section>
+
+    <!-- SETTINGS / DATA SAFETY (Phase 1 – working now) -->
+    <section class="view" id="view-settings" data-title="Settings" hidden>
+
+      <div class="card">
+        <h2>Storage safety</h2>
+        <div id="persist-status" class="kv"></div>
+        <button id="btn-persist" class="btn btn-block">Ask again for persistent storage</button>
+        <p class="muted small">
+          "Persistent" means the browser promises not to auto-delete your data when the phone is low on space.
+          It does <strong>not</strong> protect you from clearing Brave's site data or uninstalling Brave.
+          Only an export file does that.
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>Backup</h2>
+        <p class="muted small" id="last-export">Last export: never</p>
+        <button id="btn-export" class="btn btn-primary btn-block">Export all data (JSON)</button>
+        <button id="btn-share" class="btn btn-block" hidden>Share backup to Drive / email…</button>
+        <button id="btn-csv" class="btn btn-block">Export workouts + body metrics (CSV)</button>
+      </div>
+
+      <div class="card">
+        <h2>Restore</h2>
+        <p class="muted small">Pick a WolfFit backup file. You'll see a preview before anything is replaced.</p>
+        <!-- The real file input is hidden; the big button below opens it. -->
+        <input type="file" id="file-import" accept="application/json,.json" hidden>
+        <button id="btn-import" class="btn btn-block">Import backup…</button>
+        <div id="import-preview"></div>
+      </div>
+
+      <div class="card">
+        <h2>Danger zone</h2>
+        <button id="btn-wipe" class="btn btn-danger btn-block">Delete all data on this phone</button>
+      </div>
+
+      <div class="card">
+        <h2>About</h2>
+        <div id="about" class="kv"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ BOTTOM NAV (thumb zone) ============ -->
+  <nav class="bottomnav" aria-label="Main">
+    <a href="#home" data-view="home"><span class="ico" aria-hidden="true">⌂</span>Home</a>
+    <a href="#workout" data-view="workout"><span class="ico" aria-hidden="true">🏋</span>Workout</a>
+    <a href="#habits" data-view="habits"><span class="ico" aria-hidden="true">✓</span>Habits</a>
+    <a href="#history" data-view="history"><span class="ico" aria-hidden="true">▤</span>History</a>
+    <a href="#settings" data-view="settings"><span class="ico" aria-hidden="true">⚙</span>Settings</a>
+  </nav>
+
+  <!-- ============ IN-APP CONFIRM DIALOG (replaces browser confirm()) ============ -->
+  <dialog id="confirm-dialog">
+    <form method="dialog">
+      <h2 id="confirm-title">Are you sure?</h2>
+      <p id="confirm-text"></p>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn">Cancel</button>
+        <button value="ok" id="confirm-ok" class="btn btn-danger">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Toast message (small popup at bottom) -->
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

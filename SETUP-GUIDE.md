@@ -1,0 +1,149 @@
+# WolfFit — Phase 1 setup guide (Android · Nubia Red Magic 5G · Brave)
+
+**The hard truth first:** your data will live in exactly one place, Brave's storage for one web address on one phone. Clearing Brave's site data, uninstalling Brave, a Brave "clear on exit" setting, or changing the app's web address will make it look like the data is gone. **The export file is your only real backup.** [Confident]
+
+**On losing the old WolfFit:** Netlify Drop is the likely culprit, not your code. Anonymous Drop sites get deleted unless you claim them with an account, and dropping the folder again gives you a *new* random address, which is a new origin with empty storage. [Probable] This guide avoids both problems.
+
+---
+
+## Step 0: Where to host it
+
+Service workers (the offline engine) only run on **HTTPS** or **localhost**. Your data is tied to the exact **origin**, meaning scheme + host + port. `http://localhost:8080`, `http://localhost:8081` and `http://127.0.0.1:8080` are three separate, empty databases. [Confident]
+
+| | A. Termux localhost | **B. GitHub Pages (recommended)** | C. Open file from storage (`file://`) |
+|---|---|---|---|
+| Works offline after install | Yes. Once cached, it opens with the server stopped (tested). [Confident] | Yes, from cache. [Confident] | No |
+| Data stays on phone only | Yes | Yes. GitHub hosts only the code files, never your data. [Confident] | — |
+| Origin stays stable | Only if you always use the same host and port | Yes, as long as you keep the same username and repo name | No |
+| Updating the app | Copy files, start server, open app | Upload files in the browser | — |
+| Effort | High: Termux, command line, server must be running for install and updates | Low: one-time account and upload | — |
+| Risks | Android kills Termux in the background; port typo = "missing" data | The code is public (free Pages needs a public repo). Your data is not. | Doesn't work |
+
+**C (`file://`) is not suitable** because there is no service worker (so no offline caching or install), no installable manifest, storage treats the file as an opaque origin that may not persist or may change, and Brave on Android restricts local-file access. [Confident]
+
+**Recommendation: B, GitHub Pages.** You get a stable HTTPS address, a proper install, and updates are a browser upload. After the first load the app never needs the internet. Termux gives you no extra privacy, because your data never leaves the phone with B either, and it adds a fragile moving part (the server and the port) at exactly the moments you install and update. [Confident]
+
+### If you still want A (Termux)
+1. Install **Termux from F-Droid**. The Play Store version is outdated. [Confident]
+2. In Termux run `pkg install python`, then `termux-setup-storage` and allow access.
+3. Put the app files in `Download/wolffit/` on the phone.
+4. Run `cd ~/storage/downloads/wolffit && python -m http.server 8080`
+5. In Brave open **exactly** `http://localhost:8080`, always this, never `127.0.0.1` or another port. Install it as in Step 3 below.
+6. You can stop the server afterwards. Start it again only to install updates.
+
+---
+
+## Brave-specific quirks (read these)
+
+- **"Clear data on exit"**: Brave Settings → Privacy and security → *Clear browsing data* → on exit. If **"Cookies and site data"** is ticked there, Brave wipes WolfFit every time you close it. Make sure it's off. [Confident that the setting exists; exact menu wording varies by version]
+- **Never use a Private tab.** It throws everything away on close. [Confident]
+- **Install looks different from Chrome.** Google only lets Chrome build a full "WebAPK". Brave installs a home-screen shortcut that opens full-screen. It may carry a small Brave badge and may not show up in Android's app list. It still works offline. [Probable]
+- **Shields** block third-party trackers. WolfFit makes no third-party requests, so Shields can stay on. [Probable]
+- **Persistent storage** may show "Not granted". Chromium-based browsers decide this with heuristics: installing, bookmarking and regular use help. Brave may simply refuse. It only matters when the phone is very low on space, and the export covers you either way. [Probable]
+- **Notifications:** not part of Phase 1. In Phase 3 I'll be honest about what Brave can do offline. Expect phone alarms to be the reliable option. [Probable]
+
+---
+
+## Step 1: Get the files onto your phone
+
+Download every file from this project's `wolffit/app/` folder to your phone's **Download** folder. There should be 10 files:
+
+`index.html, styles.css, app.js, manifest.json, sw.js, icon-192.png, icon-512.png, maskable-192.png, maskable-512.png, apple-touch-icon.png`
+
+All the icons sit next to the other files (no subfolder), so uploading from a phone is a single pick.
+
+## Step 2: Put them on GitHub Pages (from the phone, about 10 minutes)
+
+1. In Brave, go to github.com and create a free account. **Pick a username you'll keep**, because it becomes part of the app's address.
+2. Tap **+** → **New repository**. Name: `wolffit`. Set it to **Public**. Tick "Add a README". Tap **Create repository**.
+3. In the repo tap **Add file → Upload files**. If the button is missing, turn on Brave's ⋮ → **Desktop site**. Choose all 10 files and tap **Commit changes**.
+4. Open **Settings → Pages**. Under *Build and deployment*, set Source to **Deploy from a branch**, Branch to **main**, folder **/ (root)**, then tap **Save**.
+5. Wait 1–2 minutes. Your address is `https://YOUR-USERNAME.github.io/wolffit/`. **Bookmark it.**
+
+(If you connect GitHub to Claude, I can create the repo and upload the files for you. You'd still do the install steps yourself.)
+
+## Step 3: Install to the home screen
+
+1. Open your address in Brave and wait for the Home screen to load fully.
+2. Tap ⋮ → **Add to Home screen** (it may say **Install app**) → **Install/Add**.
+3. Open WolfFit **from the new icon**, go to **Settings** and check:
+   - *Running as* = **Installed app**
+   - *Offline cache* = **wolffit-v1.0.0** (if it says "not active yet", close and reopen once)
+   - *Address (origin)* = your github.io address. Write it down.
+
+## Step 4: The airplane-mode test
+
+1. Open WolfFit once while online, then close it.
+2. Turn on **Airplane mode** (Wi-Fi off too).
+3. Open WolfFit from the icon. It should load, show an orange **Offline** pill, and every tab should work.
+4. Export a backup while offline. It should save to Downloads.
+
+---
+
+## Phase 1 test checklist (on your phone)
+
+- [ ] Installs from Brave and opens full-screen from the icon
+- [ ] Airplane-mode test passes
+- [ ] Settings shows Persistent storage status (Granted or Not granted, either is OK, just tell me which)
+- [ ] **Export all data** saves `wolffit-backup-YYYY-MM-DD.json` to Downloads
+- [ ] **Share backup** (if shown) opens Android's share sheet. Try sending it to Google Drive
+- [ ] **CSV export** says "Nothing to export yet". That's expected until Phase 2
+- [ ] **Import backup** with the file you just exported shows a preview table and does **not** change anything until you confirm
+- [ ] Importing a random non-WolfFit JSON file is rejected with a clear reason
+- [ ] **Delete all data** shows the in-app confirm box. Cancel works. Delete works
+- [ ] Bottom nav switches between all 5 tabs, with no sideways scrolling
+- [ ] Workout tab shows: "20 kg adjustable set (converts to barbell), no bench."
+
+Send me what passes or fails, plus the Persistent storage result.
+
+---
+
+## How to update later without losing data
+
+1. I give you new files. Each one has its version bumped (`VERSION` in `sw.js`, `APP_VERSION` in `app.js`).
+2. In your GitHub repo use **Add file → Upload files**, upload the changed files (same names overwrite), then **Commit**.
+3. Open WolfFit while online. Within a minute an **"Update ready"** bar appears. Tap **Update**.
+
+Your data lives in IndexedDB, which updates never touch. Database changes go through numbered **migrations** in `app.js` that only add or reshape data and never wipe it. [Confident] **Never rename the repo or your GitHub username.** That changes the origin, and the app would open empty. (Your data wouldn't be deleted, but you'd need your export to move it to the new address.)
+
+## Back up and restore (including changing phones)
+
+- **Back up:** Settings → Export (or Share → Google Drive). The app nags you after 7 days without an export. Keep a few dated copies.
+- **New phone:** install Brave, open the same github.io address, install it, then Settings → Import backup → pick the file → check the preview → Replace.
+- Before any import, the app automatically downloads a safety copy of what's on the phone (tickbox, on by default).
+
+## Common problems
+
+| Problem | Fix |
+|---|---|
+| No "Install"/"Add to Home screen" option | Make sure the page has fully loaded over **https** (or localhost). Reload once. Check you're not in a Private tab. |
+| Blank screen offline | The app was never fully loaded online after installing. Go online, open it, check that Settings → Offline cache shows a version, then retry. |
+| "All my data is gone" | Check Settings → Address. Is it the **same origin** as before (same username/repo, or same localhost port)? Did Brave clear site data on exit? If yes, restore from your export. |
+| Update bar never appears | Open the app online, close it fully, reopen it. GitHub can take a few minutes to publish new files. |
+| Persistent storage "Not granted" | Normal in Brave. Install the app, use it for a few days, and tap "Ask again". Keep exporting either way. |
+| Downloads not appearing | Brave ⋮ → Downloads. Check Brave has storage permission in Android Settings → Apps → Brave. |
+
+---
+
+## What's in Phase 1 (files and what each does)
+
+| File | Purpose |
+|---|---|
+| `index.html` | App shell: top bar, 5 views, bottom nav, in-app confirm dialog |
+| `styles.css` | Dark, mobile-first styling. 52 px tap targets, no horizontal scroll |
+| `app.js` | IndexedDB layer (schema v1, migrations), navigation, persistence status, JSON/CSV export, validated import with preview, backup banner, delete-all, service worker updates |
+| `sw.js` | Offline cache (cache-first), versioned, with a user-triggered update |
+| `manifest.json` | Install info: name, icons, standalone, portrait, dark colours |
+| `*.png` | Icons (normal + maskable) |
+
+**Backup file format:** `{ app: "wolffit", schemaVersion: 1, appVersion, exportedAt, data: { meta, exercises, programs, sessions, bodyMetrics, habits, habitLogs } }`. Each section is a list of records.
+
+**Dropped from scope:** item 21 (WolfFit importer). There is no old code or data to import from. If an old export file turns up, send it and I'll add an importer.
+
+## Equipment, and what it means for Phase 2
+
+Saved in the app: **20 kg adjustable set, converts to a barbell, no bench.** Phase 2 seeds the exercise library around it: floor press, floor flyes, bent-over and single-arm rows, overhead press, goblet and split squats, Bulgarian split squats (rear foot on a chair or sofa), RDLs, hip thrusts, curls, and skull-crushers on the floor.
+
+**Strategic flag:** 20 kg total runs out fast for legs. Each dumbbell tops out around 10 kg including the handle. [Confident] So Phase 2 will lean on single-leg moves, higher rep ranges (up to around 15–20), and slow tempo as progression tools, not just adding weight. [Probable]
+
+**For Phase 2 I need:** the handle weight, the connector bar weight, and the plate list (e.g. 4×1.25, 4×2.5 kg). That sets the smallest weight jump the progression logic can suggest.
