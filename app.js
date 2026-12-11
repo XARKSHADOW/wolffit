@@ -27,7 +27,7 @@
    --------------------------------------------------------------------- */
 
 // Shown in Settings > About. Keep in step with VERSION in sw.js.
-const APP_VERSION = "2.1.1";
+const APP_VERSION = "2.2.0";
 
 // DATA SCHEMA VERSION = IndexedDB version number.
 // Rule: when a future phase changes how data is stored, bump this by 1 and
@@ -159,6 +159,125 @@ function seedRecords() {
     { key: "rotation", value: { programId: SEED_PROGRAM_ID, nextIndex: 0 } }
   ];
   return { exercises, programs: [program], meta };
+}
+
+/* ---------------------------------------------------------------------
+   EXERCISE PICTURES — simple drawn figures, START → END position.
+   Drawn as SVG from joint coordinates (100×100 box per panel, floor at
+   y=94), so they work offline and weigh almost nothing.
+   Joints (side view, figure faces right): H head, N neck/shoulder,
+   E elbow, W hand, P hip, K knee, A ankle, T toe; E2/W2/K2/A2 = the
+   far-side arm/leg (drawn fainter). Front/top view: S1/S2 shoulders,
+   E1/E2 elbows, W1/W2 hands, H1/H2 hips, K1/K2 knees, A1/A2 ankles.
+   To change a picture, edit the numbers below.
+   --------------------------------------------------------------------- */
+const FIG_BASE = {
+  stand: { H: [50, 18], N: [50, 28], P: [50, 56], K: [50, 75], A: [50, 94], E: [50, 42], W: [50, 56] },
+  lie:   { H: [16, 84], N: [25, 86], P: [55, 87], K: [68, 70], A: [80, 93], E: [29, 93], W: [29, 79] },
+  hinge: { H: [74, 30], N: [66, 36], P: [44, 54], K: [50, 74], A: [46, 94], E: [67, 50], W: [68, 64] },
+  front: { H: [50, 18], N: [50, 27], S1: [41, 29], S2: [59, 29], P: [50, 56], H1: [45, 56], H2: [55, 56],
+           K1: [44, 75], K2: [56, 75], A1: [43, 94], A2: [57, 94], E1: [39, 43], W1: [38, 57], E2: [61, 43], W2: [62, 57] },
+  top:   { H: [50, 12], N: [50, 21], S1: [40, 23], S2: [60, 23], P: [50, 52], H1: [45, 52], H2: [55, 52],
+           K1: [44, 72], K2: [56, 72], A1: [43, 92], A2: [57, 92] }
+};
+// v = view, base = starting joints, a = start overrides, b = end overrides,
+// db = dumbbell in hand(s), bar = barbell, box = [x,y,w,h] chair/sofa/step, note = caption
+const FIGS = {
+  "ex-floor-press":   { v: "side", base: "lie", db: 1, a: {}, b: { E: [26, 74], W: [25, 61] }, note: "Lying on floor" },
+  "ex-bb-floor-press":{ v: "side", base: "lie", bar: 1, a: {}, b: { E: [26, 74], W: [25, 61] }, note: "Lying on floor" },
+  "ex-pushup":        { v: "side", base: "lie", a: { H: [21, 78], N: [30, 82], E: [40, 86], W: [30, 94], P: [59, 86], K: [74, 89], A: [88, 93] },
+                        b: { H: [22, 56], N: [30, 61], E: [30, 77], W: [30, 94], P: [59, 72], K: [74, 82], A: [88, 93] }, note: "Down → up" },
+  "ex-floor-fly":     { v: "top", base: "top", db: 2, a: { E1: [44, 28], W1: [47, 33], E2: [56, 28], W2: [53, 33] },
+                        b: { E1: [28, 25], W1: [15, 29], E2: [72, 25], W2: [85, 29] }, note: "Seen from above, lying on floor" },
+  "ex-pullover":      { v: "side", base: "lie", db: 1, a: { E: [26, 74], W: [25, 61] }, b: { E: [12, 79], W: [2, 85] }, note: "Lying, both hands on one dumbbell" },
+  "ex-1arm-row":      { v: "side", base: "stand", db: 1, box: [60, 66, 36, 6],
+                        a: { H: [92, 40], N: [84, 44], P: [56, 50], K: [52, 72], A: [50, 94], K2: [64, 66], A2: [80, 66], E2: [86, 55], W2: [88, 66], E: [82, 58], W: [80, 72] },
+                        b: { H: [92, 40], N: [84, 44], P: [56, 50], K: [52, 72], A: [50, 94], K2: [64, 66], A2: [80, 66], E2: [86, 55], W2: [88, 66], E: [68, 38], W: [70, 52] }, note: "Knee + hand on a chair" },
+  "ex-bo-row":        { v: "side", base: "hinge", db: 1, a: {}, b: { E: [52, 36], W: [56, 50] }, note: "Bent ~45°, flat back" },
+  "ex-bb-row":        { v: "side", base: "hinge", bar: 1, a: {}, b: { E: [52, 36], W: [56, 50] }, note: "Bent ~45°, flat back" },
+  "ex-ohp":           { v: "side", base: "stand", db: 1, a: { E: [60, 40], W: [57, 28] }, b: { E: [51, 14], W: [51, 1] }, note: "Standing" },
+  "ex-arnold":        { v: "side", base: "stand", db: 1, a: { E: [56, 42], W: [54, 28] }, b: { E: [51, 14], W: [51, 1] }, note: "Palms to you → rotate out" },
+  "ex-lateral":       { v: "front", base: "front", db: 2, a: {}, b: { E1: [27, 30], W1: [14, 31], E2: [73, 30], W2: [86, 31] }, note: "Front view" },
+  "ex-rear-fly":      { v: "front", base: "front", db: 2,
+                        a: { H: [50, 34], N: [50, 39], S1: [41, 40], S2: [59, 40], P: [50, 52], E1: [41, 53], W1: [42, 65], E2: [59, 53], W2: [58, 65] },
+                        b: { H: [50, 34], N: [50, 39], S1: [41, 40], S2: [59, 40], P: [50, 52], E1: [29, 41], W1: [17, 43], E2: [71, 41], W2: [83, 43] }, note: "Front view, bent forward" },
+  "ex-curl":          { v: "side", base: "stand", db: 1, a: { E: [52, 42], W: [54, 56] }, b: { E: [52, 42], W: [58, 29] }, note: "Elbows stay at your sides" },
+  "ex-hammer":        { v: "side", base: "stand", db: 1, a: { E: [52, 42], W: [54, 56] }, b: { E: [52, 42], W: [58, 29] }, note: "Palms facing each other" },
+  "ex-skull":         { v: "side", base: "lie", db: 1, a: { E: [25, 72], W: [25, 58] }, b: { E: [25, 72], W: [13, 78] }, note: "Lying, upper arms still" },
+  "ex-oh-ext":        { v: "side", base: "stand", db: 1, a: { E: [51, 14], W: [51, 1] }, b: { E: [51, 14], W: [42, 26] }, note: "Elbows point up" },
+  "ex-goblet":        { v: "side", base: "stand", db: 1, a: { E: [56, 42], W: [56, 33] },
+                        b: { H: [53, 46], N: [51, 55], P: [36, 72], K: [56, 74], A: [50, 94], E: [57, 66], W: [57, 58] }, note: "Dumbbell at chest" },
+  "ex-bss":           { v: "side", base: "stand", db: 1, box: [4, 72, 26, 22],
+                        a: { H: [52, 18], N: [52, 28], P: [52, 56], K: [62, 75], A: [62, 94], K2: [42, 76], A2: [26, 72], E: [52, 42], W: [52, 56] },
+                        b: { H: [53, 34], N: [52, 44], P: [50, 72], K: [66, 73], A: [64, 94], K2: [44, 88], A2: [26, 72], E: [52, 58], W: [52, 72] }, note: "Rear foot on a chair" },
+  "ex-rev-lunge":     { v: "side", base: "stand", db: 1, a: { K2: [50, 75], A2: [50, 94] },
+                        b: { H: [50, 34], N: [50, 44], P: [50, 72], K: [64, 73], A: [62, 94], K2: [42, 89], A2: [24, 92], E: [50, 58], W: [50, 72] }, note: "Step back" },
+  "ex-stepup":        { v: "side", base: "stand", db: 1, box: [52, 82, 30, 12],
+                        a: { H: [46, 18], N: [46, 28], P: [46, 56], K2: [46, 75], A2: [46, 94], K: [60, 62], A: [64, 82], E: [46, 42], W: [46, 56] },
+                        b: { H: [64, 8], N: [64, 18], P: [64, 46], K: [64, 64], A: [64, 82], K2: [60, 64], A2: [56, 80], E: [64, 32], W: [64, 46] }, note: "Onto a sturdy step/chair" },
+  "ex-bb-front-squat":{ v: "side", base: "stand", bar: 1, a: { E: [62, 32], W: [55, 29] },
+                        b: { H: [53, 46], N: [51, 55], P: [36, 72], K: [56, 74], A: [50, 94], E: [62, 58], W: [55, 56] }, note: "Bar on front of shoulders" },
+  "ex-rdl":           { v: "side", base: "stand", db: 1, a: { E: [50, 42], W: [52, 56] },
+                        b: { H: [76, 40], N: [68, 44], P: [44, 54], K: [48, 74], A: [46, 94], E: [68, 58], W: [68, 72] }, note: "Hips back, flat back" },
+  "ex-bb-rdl":        { v: "side", base: "stand", bar: 1, a: { E: [50, 42], W: [52, 56] },
+                        b: { H: [76, 40], N: [68, 44], P: [44, 54], K: [48, 74], A: [46, 94], E: [68, 58], W: [68, 72] }, note: "Hips back, bar close to legs" },
+  "ex-sl-rdl":        { v: "side", base: "stand", db: 1, a: { K2: [50, 75], A2: [50, 94] },
+                        b: { H: [78, 44], N: [70, 46], P: [48, 52], K: [49, 73], A: [48, 94], K2: [30, 52], A2: [12, 54], E: [70, 60], W: [70, 74] }, note: "Balance on one leg" },
+  "ex-hip-thrust":    { v: "side", base: "lie", db: 1, box: [2, 60, 22, 34],
+                        a: { H: [16, 56], N: [24, 60], P: [44, 82], K: [60, 70], A: [64, 94], E: [34, 72], W: [44, 78] },
+                        b: { H: [16, 56], N: [24, 60], P: [46, 62], K: [64, 64], A: [64, 94], E: [35, 62], W: [46, 58] }, note: "Upper back on sofa edge" },
+  "ex-glute-bridge":  { v: "side", base: "lie", db: 1,
+                        a: { H: [14, 87], N: [22, 88], P: [46, 90], K: [60, 74], A: [68, 93], E: [34, 88], W: [46, 86] },
+                        b: { H: [14, 87], N: [22, 88], P: [46, 72], K: [62, 72], A: [68, 93], E: [34, 78], W: [46, 68] }, note: "Lying on floor" },
+  "ex-calf":          { v: "side", base: "stand", db: 1, box: [40, 84, 30, 10],
+                        a: { H: [50, 12], N: [50, 22], P: [50, 50], K: [50, 68], A: [48, 88], T: [58, 84], E: [50, 36], W: [50, 50] },
+                        b: { H: [52, 4], N: [52, 14], P: [52, 42], K: [52, 60], A: [53, 78], T: [58, 84], E: [52, 28], W: [52, 42] }, note: "Ball of foot on step edge" },
+  "ex-plank":         { v: "side", base: "lie", a: { H: [22, 70], N: [30, 75], E: [30, 93], W: [42, 93], P: [58, 79], K: [73, 85], A: [88, 92] },
+                        b: { H: [22, 70], N: [30, 75], E: [30, 93], W: [42, 93], P: [58, 79], K: [73, 85], A: [88, 92] }, note: "Hold a straight line" },
+  "ex-deadbug":       { v: "side", base: "lie",
+                        a: { H: [22, 85], N: [30, 86], P: [58, 88], K: [58, 68], A: [74, 68], E: [30, 72], W: [30, 58], K2: [58, 68], A2: [74, 68], E2: [30, 72], W2: [30, 58] },
+                        b: { H: [22, 85], N: [30, 86], P: [58, 88], K: [74, 82], A: [92, 86], E: [18, 82], W: [6, 86], K2: [58, 68], A2: [74, 68], E2: [30, 72], W2: [30, 58] }, note: "Opposite arm + leg" }
+};
+
+/** Picture block for an exercise: your own photo (if added) and/or the drawing. */
+function exercisePicture(ex) {
+  if (!ex) return "";
+  const photo = ex.photo ? `<img class="exphoto" src="${ex.photo}" alt="Your photo of ${esc(ex.name)}">` : "";
+  return photo + exerciseFigure(ex.id);
+}
+
+/** One panel of a figure as SVG (dx = horizontal offset). */
+function poseSVG(j, v, def, dx) {
+  const L = (a, b, faint) => j[a] && j[b] ? `<line x1="${j[a][0] + dx}" y1="${j[a][1]}" x2="${j[b][0] + dx}" y2="${j[b][1]}" ${faint ? 'opacity=".4"' : ""}/>` : "";
+  let out = "";
+  if (v === "side") {
+    out += L("N", "E2", 1) + L("E2", "W2", 1) + L("P", "K2", 1) + L("K2", "A2", 1);
+    out += L("N", "P") + L("N", "E") + L("E", "W") + L("P", "K") + L("K", "A") + L("A", "T");
+  } else {
+    out += L("N", "P") + L("S1", "S2") + L("S1", "E1") + L("E1", "W1") + L("S2", "E2") + L("E2", "W2") +
+           L("H1", "H2") + L("H1", "K1") + L("K1", "A1") + L("H2", "K2") + L("K2", "A2");
+  }
+  const dumbbell = (p) => p ? `<g class="fx"><rect x="${p[0] + dx - 5}" y="${p[1] - 1}" width="10" height="2"/><rect x="${p[0] + dx - 6.5}" y="${p[1] - 3.5}" width="2.5" height="7" rx=".6"/><rect x="${p[0] + dx + 4}" y="${p[1] - 3.5}" width="2.5" height="7" rx=".6"/></g>` : "";
+  if (def.db) out += v === "side" ? dumbbell(j.W) : dumbbell(j.W1) + dumbbell(j.W2);
+  if (def.bar && j.W) out += `<circle class="fx" cx="${j.W[0] + dx}" cy="${j.W[1]}" r="6.5"/><circle cx="${j.W[0] + dx}" cy="${j.W[1]}" r="1.5" fill="#121418" stroke="none"/>`;
+  out += `<circle cx="${j.H[0] + dx}" cy="${j.H[1]}" r="6.5" class="head"/>`;
+  return out;
+}
+
+/** Full START → END picture for an exercise ("" if none). */
+function exerciseFigure(exId) {
+  const def = FIGS[exId];
+  if (!def) return "";
+  const base = FIG_BASE[def.base];
+  const a = { ...base, ...def.a }, b = { ...base, ...def.b };
+  const box = def.box ? (dx) => `<rect class="box" x="${def.box[0] + dx}" y="${def.box[1]}" width="${def.box[2]}" height="${def.box[3]}" rx="1.5"/>` : () => "";
+  const floor = def.v === "top" ? "" : `<line class="floor" x1="0" y1="94.5" x2="215" y2="94.5"/>`;
+  return `<figure class="exfig"><svg viewBox="0 0 215 100" role="img" aria-label="Start and end position">
+    ${floor}${box(0)}${box(115)}
+    <g class="body">${poseSVG(a, def.v, def, 0)}${poseSVG(b, def.v, def, 115)}</g>
+    <text x="2" y="8" class="lbl">START</text><text x="117" y="8" class="lbl">END</text>
+    <path d="M102 50 l8 0 m-3 -3 l3 3 l-3 3" class="arrow"/>
+  </svg><figcaption>${esc(def.note || "")}</figcaption></figure>`;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -874,12 +993,14 @@ function libraryHTML() {
       const list = S.exercises.filter((e) => e.muscle === m);
       if (!list.length) return "";
       return `<h3>${m}</h3><div class="card"><ul class="list">${list.map((e) =>
-        `<li><div class="grow"><div class="title">${esc(e.name)}</div><div class="sub">${EQUIP_LABEL[e.equipment]}${e.compound ? " · compound" : ""}</div></div>
+        `<li><div class="grow"><div class="title">${esc(e.name)}</div><div class="sub">${EQUIP_LABEL[e.equipment]}${e.compound ? " · compound" : ""}${e.photo ? " · 📷" : ""}</div></div>
+         <button class="btn btn-sm btn-ghost" data-act="showExercise" data-arg="${e.id}">View</button>
          <button class="btn btn-sm btn-ghost" data-act="editExercise" data-arg="${e.id}">Edit</button></li>`).join("")}</ul></div>`;
     }).join("");
 }
 
 ACT.editExercise = (d) => {
+  pendingPhoto = undefined;
   const e = S.exById[d.arg] || { id: "", name: "", muscle: "Chest", equipment: "dbPair", compound: false, cues: "", notes: "" };
   const opt = (arr, cur, labels) => arr.map((v) => `<option value="${v}" ${v === cur ? "selected" : ""}>${labels ? labels[v] : v}</option>`).join("");
   openSheet(`<h2>${e.id ? "Edit exercise" : "New exercise"}</h2>
@@ -889,16 +1010,54 @@ ACT.editExercise = (d) => {
       <label class="f"><span>Equipment</span><select id="ex-equip">${opt(Object.keys(EQUIP_LABEL), e.equipment, EQUIP_LABEL)}</select></label>
     </div>
     <label class="chk"><input type="checkbox" id="ex-compound" ${e.compound ? "checked" : ""}> Compound (multi-joint) move</label>
+    ${e.id ? exercisePicture(e) : ""}
+    <div class="row"><button class="btn btn-sm grow" data-act="pickPhoto">${e.photo ? "Change my photo" : "Add my own photo"}</button>
+      ${e.photo ? `<button class="btn btn-sm btn-ghost" data-act="removePhoto">Remove photo</button>` : ""}</div>
+    <input type="file" id="ex-photo" accept="image/*" hidden>
+    <p class="muted small" id="ex-photo-msg">${e.photo ? "Your photo is saved on this phone." : "Optional: a photo or screenshot of the movement, kept only on this phone."}</p>
     <label class="f"><span>Form cues</span><textarea id="ex-cues">${esc(e.cues)}</textarea></label>
     <label class="f"><span>Notes</span><textarea id="ex-notes">${esc(e.notes)}</textarea></label>
     ${e.id ? `<button class="btn btn-block btn-ghost" data-act="delExercise" data-arg="${e.id}">Delete exercise</button>` : ""}
     <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="saveExercise" data-arg="${e.id}">Save</button></div>`);
 };
+ACT.showExercise = (d) => {
+  const e = S.exById[d.arg]; if (!e) return;
+  openSheet(`<h2>${esc(e.name)}</h2><p class="muted small">${esc(e.muscle)} · ${EQUIP_LABEL[e.equipment]}</p>
+    ${exercisePicture(e)}${e.cues ? `<p>${esc(e.cues)}</p>` : ""}${e.notes ? `<p class="muted small">${esc(e.notes)}</p>` : ""}
+    <div class="sheet-actions"><button class="btn" data-act="editExercise" data-arg="${e.id}">Edit</button><button class="btn btn-primary" data-act="closeSheet">Close</button></div>`);
+};
+
+/* Own photo per exercise: resized to max 640 px JPEG so storage stays small. */
+let pendingPhoto;   // undefined = unchanged, null = remove, string = new data URL
+ACT.pickPhoto = () => { const inp = $("#ex-photo"); inp.onchange = async () => {
+  const f = inp.files[0]; if (!f) return;
+  try { pendingPhoto = await resizeImage(f, 640); $("#ex-photo-msg").innerHTML = `<img class="exphoto" src="${pendingPhoto}" alt="">New photo — tap Save to keep it.`; }
+  catch { toast("Couldn't read that image"); }
+}; inp.click(); };
+ACT.removePhoto = () => { pendingPhoto = null; $("#ex-photo-msg").textContent = "Photo will be removed when you tap Save."; };
+function resizeImage(file, max) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      resolve(c.toDataURL("image/jpeg", 0.75));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("bad image")); };
+    img.src = url;
+  });
+}
+
 ACT.saveExercise = async (d) => {
   const name = $("#ex-name").value.trim();
   if (!name) { toast("Give it a name"); return; }
+  const old = S.exById[d.arg] || {};
   const rec = { id: d.arg || newId(), name, muscle: $("#ex-muscle").value, equipment: $("#ex-equip").value,
     compound: $("#ex-compound").checked, cues: $("#ex-cues").value.trim(), notes: $("#ex-notes").value.trim() };
+  const photo = pendingPhoto === undefined ? old.photo : pendingPhoto;
+  if (photo) rec.photo = photo;
+  pendingPhoto = undefined;
   await db.put("exercises", rec); closeSheet(); await loadState(); renderWorkout(); toast("Saved");
 };
 ACT.delExercise = async (d) => {
@@ -965,7 +1124,10 @@ function renderActive() {
       <div class="muted small">Target: ${e.sets} sets × ${e.repMin}–${e.repMax} reps · rest ${e.restSec}s · done ${doneSets}/${e.sets}</div>
       <div class="lasttime">${lastTxt}</div>
       <div class="suggest ${sug.stall ? "stall" : ""}">${sug.stall ? "⚠️ " : "→ "}${esc(sug.note)}</div>
-      ${ex.cues ? `<details><summary class="muted small">Form cues</summary><p class="small">${esc(ex.cues)}</p>${ex.notes ? `<p class="small muted">${esc(ex.notes)}</p>` : ""}</details>` : ""}
+      <details ${hist.length < 3 ? "open" : ""}><summary class="muted small">How to do it</summary>
+        ${exercisePicture(S.exById[e.exerciseId])}
+        ${ex.cues ? `<p class="small">${esc(ex.cues)}</p>` : ""}${ex.notes ? `<p class="small muted">${esc(ex.notes)}</p>` : ""}</details>
+      ${warmupHTML(e, dr)}
       <div class="setlog">${logged}</div>
 
       ${bw ? "" : `
@@ -1015,6 +1177,32 @@ function renderActive() {
 }
 
 async function saveActive() { await db.setMeta("activeSession", S.active); }
+
+/* ---------- Warm-up sets ----------
+   Shown before the first sets of the first two compound exercises in a
+   session. They are NOT logged as sets, so they never affect progression or PRs. */
+function warmupSets(e, workWeight) {
+  if (e.equipment === "bodyweight") return [{ text: "1 easy set of 8–10 reps, slower than normal" }];
+  const loads = loadOptions(e.equipment);
+  const snap = (x) => [...loads].reverse().find((w) => w <= x + 1e-9) ?? loads[0];
+  const w = workWeight || loads[Math.min(2, loads.length - 1)];
+  if (w <= loads[1]) return [{ text: `10 reps with ${fmtKg(loads[0])} kg (just the handle${e.equipment === "barbell" ? "s + bar" : ""})` }];
+  const w1 = snap(w * 0.5), w2 = snap(w * 0.75);
+  const out = [{ text: `10 reps × ${fmtKg(w1)} kg` }];
+  if (w2 > w1 && w2 < w) out.push({ text: `5 reps × ${fmtKg(w2)} kg` });
+  return out;
+}
+function warmupHTML(e, dr) {
+  const s = S.active, idx = s.exercises.indexOf(e);
+  const compoundIdx = s.exercises.map((x, i) => ((S.exById[x.exerciseId] || {}).compound ? i : -1)).filter((i) => i >= 0).slice(0, 2);
+  if (!compoundIdx.includes(idx) || e.logged.length) return "";
+  e.warm = e.warm || [];
+  const sets = warmupSets(e, dr.weight);
+  return `<div class="warm"><div class="small"><b>Warm-up first</b> <span class="muted">(not counted)</span></div>
+    ${sets.map((w, i) => `<div class="row"><span class="grow small">${e.warm[i] ? "✓ " : ""}${esc(w.text)}</span>
+      <button class="btn btn-sm ${e.warm[i] ? "btn-ghost" : ""}" data-act="warmDone" data-arg="${i}">${e.warm[i] ? "Done" : "Tick"}</button></div>`).join("")}</div>`;
+}
+ACT.warmDone = async (d) => { const e = curEx(); e.warm = e.warm || []; e.warm[+d.arg] = !e.warm[+d.arg]; await saveActive(); renderActive(); };
 
 ACT.goEx = (d) => { const i = +d.arg; if (i < 0 || i >= S.active.exercises.length) return; S.active.current = i; saveActive(); renderActive(); window.scrollTo(0, 0); };
 
@@ -1286,12 +1474,46 @@ ACT.calDay = (d) => { S.calSel = S.calSel === d.arg ? null : d.arg; renderHistor
 ACT.viewSession = (d) => {
   const s = S.sessions.find((x) => x.id === d.arg); if (!s) return;
   openSheet(`<h2>${esc(s.dayName)}</h2><p class="muted small">${fmtDay(s.date)} · ${s.durationMin ?? "?"} min${s.busy ? " · Busy Day" : ""}</p>
-    <ul class="list">${s.exercises.map((e) => `<li><div class="grow"><div class="title">${esc(e.name)}</div>
-      <div class="sub">${e.sets.map((st) => (st.weight != null ? fmtKg(st.weight) + "×" : "") + st.reps + (st.rpe ? "@" + st.rpe : "")).join(", ")}</div></div></li>`).join("")}</ul>
+    ${s.exercises.map((e, ei) => `<h3>${esc(e.name)}</h3><ul class="list">${e.sets.map((st, si) => `<li><div class="grow">Set ${si + 1}: <b>${st.weight != null ? fmtKg(st.weight) + " kg × " : ""}${st.reps}</b>${st.rpe ? ` · RPE ${st.rpe}` : ""}</div>
+      <button class="btn btn-sm btn-ghost" data-act="editPastSet" data-arg="${s.id}|${ei}|${si}">Edit</button></li>`).join("")}</ul>`).join("")}
     ${s.prs && s.prs.length ? `<h3>🏆 PRs</h3><ul>${s.prs.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
     <button class="btn btn-block btn-ghost" data-act="delSession" data-arg="${s.id}">Delete this workout</button>
     <div class="sheet-actions"><span></span><button class="btn btn-primary" data-act="closeSheet">Close</button></div>`);
 };
+/** Edit a set inside a finished workout. */
+ACT.editPastSet = (d) => {
+  const [sid, ei, si] = d.arg.split("|"); const s = S.sessions.find((x) => x.id === sid); const e = s.exercises[+ei]; const st = e.sets[+si];
+  const bw = e.equipment === "bodyweight" || st.weight == null;
+  const loads = loadOptions(e.equipment); if (!bw && !loads.includes(st.weight)) loads.push(st.weight);
+  openSheet(`<h2>Edit set ${+si + 1}</h2><p class="muted small">${esc(e.name)} · ${fmtDay(s.date)}</p>
+    ${bw ? "" : `<label class="f"><span>Weight (kg)</span><select id="ps-w">${loads.sort((a, b) => a - b).map((w) => `<option value="${w}" ${w === st.weight ? "selected" : ""}>${fmtKg(w)} kg</option>`).join("")}</select></label>`}
+    <label class="f"><span>Reps</span><input type="number" id="ps-r" min="1" max="300" value="${st.reps}" inputmode="numeric"></label>
+    <label class="f"><span>RPE (optional)</span><select id="ps-rpe"><option value="">—</option>${[6, 7, 7.5, 8, 8.5, 9, 9.5, 10].map((r) => `<option ${st.rpe === r ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+    <button class="btn btn-block btn-ghost" data-act="delPastSet" data-arg="${d.arg}">Delete this set</button>
+    <div class="sheet-actions"><button class="btn" data-act="viewSession" data-arg="${sid}">Back</button><button class="btn btn-primary" data-act="savePastSet" data-arg="${d.arg}">Save</button></div>`);
+};
+async function savePastSession(s) {
+  s.prs = s.exercises.flatMap((e) => e.sets.flatMap((st) => (st.pr || []).map((p) => `${e.name}: ${p}`)));
+  await db.put("sessions", s); await loadState();
+}
+ACT.savePastSet = async (d) => {
+  const [sid, ei, si] = d.arg.split("|"); const s = S.sessions.find((x) => x.id === sid); const st = s.exercises[+ei].sets[+si];
+  const reps = parseInt($("#ps-r").value, 10); if (!(reps > 0)) { toast("Enter reps"); return; }
+  if ($("#ps-w")) st.weight = parseFloat($("#ps-w").value);
+  st.reps = reps; st.rpe = $("#ps-rpe").value ? +$("#ps-rpe").value : null;
+  st.pr = [];   // record flags on edited sets are cleared (records are re-detected on future sets)
+  await savePastSession(s); toast("Workout updated"); ACT.viewSession({ arg: sid }); renderHistory();
+};
+ACT.delPastSet = async (d) => {
+  const [sid, ei, si] = d.arg.split("|");
+  closeSheet();
+  if (!(await confirmDialog({ title: "Delete set?", text: "This set will be removed from the finished workout." }))) return;
+  const s = S.sessions.find((x) => x.id === sid); s.exercises[+ei].sets.splice(+si, 1);
+  s.exercises = s.exercises.filter((e) => e.sets.length);
+  if (!s.exercises.length) { await db.del("sessions", sid); await loadState(); renderHistory(); toast("Workout had no sets left, so it was deleted"); return; }
+  await savePastSession(s); renderHistory(); ACT.viewSession({ arg: sid });
+};
+
 ACT.delSession = async (d) => {
   closeSheet();
   if (!(await confirmDialog({ title: "Delete workout?", text: "This workout and its sets will be removed from your history." }))) return;
@@ -1366,6 +1588,15 @@ function movingAvg(entries) {
     return { x: end, y: round2(win.reduce((a, b) => a + b.weightKg, 0) / win.length) };
   });
 }
+/** Protein target: ~1.6 g per kg bodyweight a day (common evidence-based
+ *  figure for building muscle while losing fat). Uses your 7-day average. */
+function proteinTarget() {
+  const w = S.metrics.filter((m) => m.weightKg);
+  if (!w.length) return null;
+  const kg = movingAvg(w).pop().y;
+  return { kg, grams: Math.round((kg * 1.6) / 5) * 5 };
+}
+
 function bodyHTML() {
   const w = S.metrics.filter((m) => m.weightKg);
   const waist = S.metrics.filter((m) => m.waistCm);
@@ -1385,6 +1616,9 @@ function bodyHTML() {
       <p class="muted small">Dots: daily weigh-ins. Orange line: 7-day average (ignore day-to-day water swings).</p>
       <h3>Waist</h3><canvas class="chart" id="chart-waist"></canvas>
       <p class="muted small">Waist is your best belly-fat signal: measure at the navel, same time of day, once a week.</p></div>
+    <div class="card"><h2>Protein target</h2>${proteinTarget() ? `<div class="big">${proteinTarget().grams} g / day</div>
+      <p class="muted small">1.6 g × ${fmtKg(proteinTarget().kg)} kg (your 7-day average). Updates as your weight changes. The Phase 3 protein habit will use this number.</p>`
+      : `<p class="muted">Log your weight to get a daily protein target.</p>`}</div>
     <div class="card"><h2>Entries</h2>${rows ? `<ul class="list">${rows}</ul>` : `<p class="muted">Nothing logged yet.</p>`}</div>`;
 }
 function drawBody() {
@@ -1706,8 +1940,35 @@ async function renderHome() {
       <button class="btn btn-block" data-act="startWorkout" data-arg="busy">Busy Day Mode (~${dayMinutes(n.day, true)} min)</button>`
       : `<button class="btn btn-block" data-act="go" data-arg="workout">See the week</button>`}</div>`;
   } else html = `<div class="card"><p>No program yet.</p><button class="btn btn-block" data-act="go" data-arg="workout">Set up a program</button></div>`;
-  $("#home-next").innerHTML = html;
+  $("#home-next").innerHTML = html + weekReviewHTML();
   renderKV($("#home-storage"), await storageRows());
+}
+
+/** Review of last week (Mon–Sun). On Mondays it's titled "Monday review". */
+function weekReviewHTML() {
+  const ws = addDays(weekStart(new Date()), -7), we = addDays(ws, 6);
+  const inWk = S.sessions.filter((s) => s.date >= ymd(ws) && s.date <= ymd(we));
+  const p = activeProgram();
+  const planned = p && p.schedule && p.schedule.mode === "weekly" ? p.schedule.week.filter(Boolean).length : null;
+  const sets = inWk.reduce((t, s) => t + sessionVolume(s).sets, 0);
+  const prs = inWk.flatMap((s) => s.prs || []);
+  const w = S.metrics.filter((m) => m.weightKg), ma = movingAvg(w);
+  const at = (d) => { const pts = ma.filter((q) => q.x <= d.getTime()); return pts.length ? pts[pts.length - 1].y : null; };
+  const wEnd = at(we), wPrev = at(addDays(ws, -1));
+  const waist = S.metrics.filter((m) => m.waistCm);
+  const wa = (d) => { const pts = waist.filter((m) => m.date <= ymd(d)); return pts.length ? pts[pts.length - 1].waistCm : null; };
+  const waEnd = wa(we), waPrev = wa(addDays(ws, -1));
+  const delta = (a, b, unit) => (a != null && b != null ? `${a - b > 0 ? "+" : ""}${fmtKg(round2(a - b))} ${unit}` : "—");
+  if (!inWk.length && !w.length) return "";
+  const monday = new Date().getDay() === 1;
+  return `<div class="card"><h2>${monday ? "Monday review" : "Last week"} <span class="muted small">${ws.toLocaleDateString(undefined, { day: "numeric", month: "short" })} – ${we.toLocaleDateString(undefined, { day: "numeric", month: "short" })}</span></h2>
+    <div class="grid3">
+      <div class="stat"><div class="big">${inWk.length}${planned ? "/" + planned : ""}</div><div class="muted">workouts</div></div>
+      <div class="stat"><div class="big">${delta(wEnd, wPrev, "")}</div><div class="muted">weight kg</div></div>
+      <div class="stat"><div class="big">${delta(waEnd, waPrev, "")}</div><div class="muted">waist cm</div></div>
+    </div>
+    <p class="small">${sets} hard sets${prs.length ? ` · 🏆 ${prs.length} PR${prs.length > 1 ? "s" : ""}: ${esc(prs.slice(0, 3).join("; "))}${prs.length > 3 ? "…" : ""}` : " · no PRs"}</p>
+    <p class="muted small">${planned && inWk.length < planned ? `Missed ${planned - inWk.length}. Busy Day Mode counts — 15 minutes beats zero.` : inWk.length ? "Plan done. Keep the streak going." : ""}</p></div>`;
 }
 
 async function refreshSettings() {

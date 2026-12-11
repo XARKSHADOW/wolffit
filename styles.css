@@ -220,3 +220,18 @@ canvas.chart { width: 100%; height: 200px; display: block; }
 .week .wd.done { background: #30a46c33; }
 .week .wn { font-weight: 700; font-size: .9rem; }
 details summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+
+/* ---------- Exercise pictures (Phase 2.2) ---------- */
+.exfig { margin: 8px 0; background: #0f1216; border-radius: 12px; padding: 6px; }
+.exfig svg { width: 100%; height: auto; display: block; }
+.exfig .body line { stroke: var(--text); stroke-width: 3.2; stroke-linecap: round; }
+.exfig .head { fill: var(--text); stroke: none; }
+.exfig .fx, .exfig .fx rect { fill: var(--accent); stroke: none; }
+.exfig .floor { stroke: #ffffff30; stroke-width: 1; }
+.exfig .box { fill: #2a3140; stroke: #ffffff25; stroke-width: .8; }
+.exfig .lbl { fill: var(--muted); font-size: 7px; font-weight: 700; letter-spacing: .05em; }
+.exfig .arrow { stroke: var(--accent); stroke-width: 1.6; fill: none; }
+.exfig figcaption { color: var(--muted); font-size: .8rem; text-align: center; margin-top: 2px; }
+.exphoto { width: 100%; border-radius: 12px; margin: 8px 0; display: block; }
+.warm { background: #16212b; border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
+.warm .row { margin: 4px 0; }

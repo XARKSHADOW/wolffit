@@ -213,3 +213,25 @@ Update the same way: open the app online, then tap **Update**. Data is kept (mig
 - [ ] In a workout, finish all sets of an exercise: Log set greys out, and "+ Add an extra set" works
 - [ ] Edit a logged set and add the RPE: the row updates
 - [ ] On a rest day (Wed/Sat/Sun), the app says Rest day, or offers a catch-up if you missed one
+
+---
+
+# Phase 2.2: pictures + approved improvements (app v2.2.0, schema v3, no data change)
+
+Update the same way (open online, tap **Update**).
+
+## What's new
+- **Exercise pictures:** each of the 29 exercises has a START → END drawing, shown under **"How to do it"** during a workout (open automatically for your first 3 sessions of that exercise) and via **View** in Workout → Library. They're simple stick figures: good for body position, not fine technique. Read the cues too.
+- **Your own photo:** Library → Edit → **Add my own photo**. Take a photo or pick a screenshot. It's shrunk to about 10–60 KB and kept only on this phone (it's included in your backup file).
+- **Warm-up sets:** before the first two compound exercises of a session, the app suggests 1–2 lighter sets (about 50% and 75% of your working weight, rounded to real plate loads). Tick them off. They're never logged, so they don't affect progression or PRs.
+- **Edit past workouts:** History → Calendar → View → **Edit** on any set (weight, reps, RPE, or delete).
+- **Protein target:** History → Body shows **1.6 g × your 7-day average weight** per day. Phase 3's protein habit will use it.
+- **Last-week review** on Home (titled "Monday review" on Mondays): workouts done vs planned, sets, PRs, and weight and waist change.
+
+## Phase 2.2 test checklist
+- [ ] Start a workout: the picture shows under "How to do it" and makes sense for the move
+- [ ] The warm-up box appears on exercise 1, Tick works, and it disappears after your first real set
+- [ ] Library → View shows the picture. Add your own photo to one exercise and check it appears in the workout
+- [ ] History → View a finished workout → Edit a set → Save
+- [ ] History → Body shows a protein target once you've logged your weight
+- [ ] Home shows the Last week card (needs at least one workout or weigh-in from last week)
