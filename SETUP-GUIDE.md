@@ -203,7 +203,7 @@ Update the same way: open the app online, then tap **Update**. Data is kept (mig
 ## What changed
 - **Weekly schedule with rest days.** Default: **Mon Upper A · Tue Lower A · Wed rest · Thu Upper B · Fri Lower B · Sat/Sun rest**. Change it in Workout → Program → Schedule, or switch to *Rotation* (no fixed days).
 - **One session per day.** After you finish, Today and Home show **"✓ Done for today"** and when the next session is. ("Train again anyway" is hidden under a fold.)
-- **Missed sessions slide.** Miss Monday and Tuesday offers Upper A, so the order stays upper/lower. On a rest day the app offers to catch up a missed session. Every Monday starts a fresh week.
+- **Missed sessions (v2.1.1, your choice):** each training day offers its own planned session (Friday is always Lower B). A session you missed earlier in the week is offered as an optional catch-up on rest days. Every Monday starts a fresh week.
 - **Log set locks** when the target sets are done ("All 3 sets done ✓"). If you really want another, tap **+ Add an extra set**.
 - **Edit a logged set:** the **Edit** button next to each set changes weight, reps or RPE, and PRs are re-checked.
 

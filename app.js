@@ -27,7 +27,7 @@
    --------------------------------------------------------------------- */
 
 // Shown in Settings > About. Keep in step with VERSION in sw.js.
-const APP_VERSION = "2.1.0";
+const APP_VERSION = "2.1.1";
 
 // DATA SCHEMA VERSION = IndexedDB version number.
 // Rule: when a future phase changes how data is stored, bump this by 1 and
@@ -601,23 +601,22 @@ function planToday() {
              done: S.sessions.filter((s) => s.date === date).map((s) => s.dayName), isToday: i === todayIdx };
   });
   const dayFor = (id) => ({ day: program.days[idxOf(id)], index: idxOf(id) });
-  // When is the next training slot after today (this week)?
-  let nextText = "";
-  if (queue.length) {
-    const slot = week.findIndex((id, i) => i > todayIdx && id);
-    const first = week.find(Boolean);
-    nextText = slot !== -1
-      ? `Next: ${dayFor(queue[doneToday.length ? 0 : Math.min(1, queue.length - 1)]).day.name} on ${WEEKDAYS[slot]}`
-      : `Next: ${dayFor(first).day.name} on ${WEEKDAYS[week.indexOf(first)]} (new week). ${queue.length} missed session(s) can still be caught up on a rest day before then.`;
-  } else {
-    const first = week.find(Boolean);
-    nextText = first ? `Next: ${dayFor(first).day.name} on ${WEEKDAYS[week.indexOf(first)]} (next week)` : "";
-  }
+  // Rule (chosen by you): a training day offers ITS OWN planned session.
+  // Sessions missed earlier this week become optional catch-ups on rest days.
+  const missedIds = week.slice(0, todayIdx).filter((id) => id && queue.includes(id));
+  // Next planned slot after today that still needs doing.
+  const slot = week.findIndex((id, i) => i > todayIdx && id && queue.includes(id));
+  const first = week.find(Boolean);
+  const nextText = slot !== -1
+    ? `Next: ${dayFor(week[slot]).day.name} on ${WEEKDAYS[slot]}`
+    : first ? `Next: ${dayFor(first).day.name} on ${WEEKDAYS[week.indexOf(first)]} (new week)` : "";
   const base = { program, mode: "weekly", week: strip, doneToday, queue, nextText };
-  if (doneToday.length) return { ...base, status: "done", ...(queue[0] ? dayFor(queue[0]) : dayFor(week.find(Boolean))) };
-  if (!queue.length) return { ...base, status: "weekdone", ...dayFor(week.find(Boolean)) };
-  const missed = week.slice(0, todayIdx).filter(Boolean).length > thisWeek.length;   // more planned before today than done
-  return { ...base, status: week[todayIdx] ? "train" : "rest", catchUp: !week[todayIdx] && missed, plannedToday: week[todayIdx], ...dayFor(queue[0]) };
+  if (doneToday.length) return { ...base, status: "done", ...dayFor(week[slot] || first) };
+  if (!queue.length) return { ...base, status: "weekdone", ...dayFor(first) };
+  const planned = week[todayIdx];
+  if (planned && queue.includes(planned)) return { ...base, status: "train", ...dayFor(planned) };
+  if (planned) return { ...base, status: "train", alreadyDone: planned, ...dayFor(queue[0]) };   // today's was done early as a catch-up
+  return { ...base, status: "rest", catchUp: missedIds.length > 0, ...dayFor(missedIds[0] || queue[0]) };
 }
 
 /** Start buttons + "different day" picker. */
@@ -648,7 +647,8 @@ function todayHTML() {
   } else {
     main = `<div class="muted small">${plan.mode === "weekly" ? "Today" : "Next in rotation"} · ${esc(program.name)}</div>
       <h2 style="font-size:1.4rem">${esc(day.name)}</h2>
-      ${plan.mode === "weekly" && plan.plannedToday && plan.plannedToday !== day.id ? `<p class="muted small">Missed earlier this week, so it comes before today's planned ${esc(program.days.find((d) => d.id === plan.plannedToday).name)}. Order stays upper/lower.</p>` : ""}
+      ${plan.alreadyDone ? `<p class="muted small">Today's planned ${esc(program.days.find((d) => d.id === plan.alreadyDone).name)} is already done this week, so here's the next one still to do.</p>` : ""}
+      ${plan.mode === "weekly" && plan.status === "train" && !plan.alreadyDone && plan.week.slice(0, (new Date().getDay() + 6) % 7).some((w) => w.planned && !w.done.length) ? `<p class="muted small">Missed a session earlier this week? Catch it up on a rest day (${plan.week.filter((w) => !w.planned).map((w) => w.label).join("/") || "any free day"}).</p>` : ""}
       ${startButtonsHTML(plan)}`;
   }
   const strip = plan.week ? `<div class="card"><div class="week">${plan.week.map((w) => `<div class="wd ${w.isToday ? "today" : ""} ${w.done.length ? "done" : ""}">
@@ -736,7 +736,7 @@ function scheduleHTML(p) {
       <option value="weekly" ${sc.mode === "weekly" ? "selected" : ""}>Weekly: fixed days + rest days</option>
       <option value="rotation" ${sc.mode === "rotation" ? "selected" : ""}>Rotation: next session whenever you train</option></select></label>
     ${rows}
-    <p class="muted small">${sc.mode === "weekly" ? `${n} training day(s) a week. A missed session moves to your next training day, or you can catch it up on a rest day. Each Monday starts fresh.` : "No fixed days: the app always offers the next session in order. Good for very unpredictable weeks."}</p></div>`;
+    <p class="muted small">${sc.mode === "weekly" ? `${n} training day(s) a week. Each training day offers its own planned session. Missed ones can be caught up on a rest day. Each Monday starts fresh.` : "No fixed days: the app always offers the next session in order. Good for very unpredictable weeks."}</p></div>`;
 }
 
 async function saveProgram(p) { await db.put("programs", p); await loadState(); renderWorkout(); }
