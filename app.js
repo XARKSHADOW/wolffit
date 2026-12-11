@@ -27,7 +27,7 @@
    --------------------------------------------------------------------- */
 
 // Shown in Settings > About. Keep in step with VERSION in sw.js.
-const APP_VERSION = "2.2.0";
+const APP_VERSION = "2.2.1";
 
 // DATA SCHEMA VERSION = IndexedDB version number.
 // Rule: when a future phase changes how data is stored, bump this by 1 and
@@ -547,7 +547,8 @@ function platesFor(weight, equip, eq = S.equipment) {
     const p = eq.plates[i], max = Math.floor(p.count / sleeves);
     for (let n = 0; n <= max; n++) walk(i + 1, round2(sum + n * p.kg), used.concat(Array(n).fill(p.kg)));
   })(0, 0, []);
-  return best ? "Each side: " + best.map(fmtKg).join(" + ") : "Can't build exactly — check Equipment";
+  const what = equip === "barbell" ? "Bar" : "Handle";
+  return best ? `${what} ${fmtKg(base)} kg + each side: ${best.map(fmtKg).join(" + ")}` : "Can't build exactly — check Equipment";
 }
 
 function equipSummary(eq = S.equipment) {
