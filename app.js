@@ -27,7 +27,7 @@
    --------------------------------------------------------------------- */
 
 // Shown in Settings > About. Keep in step with VERSION in sw.js.
-const APP_VERSION = "3.2.0";
+const APP_VERSION = "4.0.0";
 
 // DATA SCHEMA VERSION = IndexedDB version number.
 // Rule: when a future phase changes how data is stored, bump this by 1 and
@@ -601,6 +601,26 @@ const e1rm = (w, r) => (w > 0 && r > 0 ? w * (1 + Math.min(r, 15) / 30) : 0);   
 const workingWeight = (sets) => Math.max(0, ...sets.map((s) => s.weight || 0));
 const workScore = (sets) => { const w = workingWeight(sets); return sets.filter((s) => (s.weight || 0) === w).reduce((t, s) => t + (s.reps || 0), 0); };
 
+/** Harder versions to move to once a lift is at the heaviest load you own.
+ *  Text only (no data change); ids in brackets are in your Library. */
+const HARDER = {
+  "ex-floor-press": "pause 2 s with elbows on the floor, or one-arm floor press",
+  "ex-1arm-row": "3-second pause at the top, or a slower 4-second lowering",
+  "ex-bo-row": "switch to One-arm row (all plates on one handle)",
+  "ex-ohp": "one-arm overhead press, or seated on the floor (no leg drive)",
+  "ex-arnold": "one-arm Arnold press, or 4-second lowering",
+  "ex-goblet": "Bulgarian split squat, or 1½-rep goblet squats",
+  "ex-bss": "rear foot higher, 3-second lowering, pause at the bottom",
+  "ex-rdl": "Single-leg RDL",
+  "ex-bb-rdl": "Single-leg RDL with all plates on one dumbbell",
+  "ex-stepup": "higher step, or a slower 3-second lowering",
+  "ex-rev-lunge": "deficit reverse lunge (front foot on a book/step)",
+  "ex-hip-thrust": "single-leg hip thrust, 2-second squeeze at the top",
+  "ex-calf": "2-second pause at the bottom stretch",
+  "ex-curl": "one arm at a time, 3-second lowering",
+};
+const ceilingTips = (ex) => `More reps (up to ~20), 3–4 s lowering, 1–2 s pauses${HARDER[ex.id] ? `, or a harder version: ${HARDER[ex.id]}` : ", or the one-arm/one-leg version"}.`;
+
 /** Double progression: work inside a rep range (e.g. 8–12). When EVERY
  *  target set reaches the top of the range, go up one loadable step and
  *  restart at the bottom of the range. Otherwise keep the weight and add reps.
@@ -617,6 +637,18 @@ function suggest(item, ex) {
   const w = workingWeight(last);
   const work = last.filter((s) => (s.weight || 0) === w);
   const allTop = work.length >= item.sets && work.slice(0, item.sets).every((s) => s.reps >= item.repMax);
+  // EQUIPMENT CEILING: already at the heaviest load your plates allow.
+  // Weight can't go up, so progress = reps/tempo/pause/harder version, and it is
+  // never called a "stall" or "deload" just because the weight is stuck.
+  const atMax = !bw && loads.length && !loads.some((x) => x > w + 1e-9);
+  if (atMax) {
+    const minReps = Math.min(...work.slice(0, item.sets).map((s) => s.reps || 0));
+    const capReps = item.repMax + 8;
+    if (minReps >= capReps || (allTop && minReps >= item.repMax + 4))
+      return { weight: w, reps: minReps, maxed: true, atMax: true, note: `At your max load (${fmtKg(w)} kg). Time to make it harder: ${ceilingTips(ex)}` };
+    return { weight: w, reps: Math.min(capReps, minReps + 1), maxed: allTop, atMax: true,
+      note: `Max load for your plates (${fmtKg(w)} kg): beat last time with +1 rep on your weakest set${allTop ? ", or slow the lowering to 3 s" : ""}.` };
+  }
   let res;
   if (allTop && !bw) {
     const up = loads.find((x) => x > w + 1e-9);
@@ -1768,10 +1800,8 @@ function homeHabitsHTML() {
   const due = S.habits.filter((h) => isDue(h, d));
   if (!S.habits.length) return `<div class="card"><h2>Today's habits</h2><p class="muted">No habits yet.</p><button class="btn btn-block" data-act="go" data-arg="habits">Add habits</button></div>`;
   const doneN = due.filter((h) => isDone(h, date)).length;
-  const top = S.habits.map((h) => ({ h, s: streaks(h) })).filter((x) => x.s.current > 0).sort((a, b) => b.s.current - a.s.current).slice(0, 3);
   return `<div class="card"><div class="row"><h2 class="grow">Today's habits</h2><span class="muted small">${doneN}/${due.length}</span></div>
     <ul class="list">${due.map((h) => habitRowHTML(h, date, true)).join("")}</ul>
-    ${top.length ? `<p class="small">🔥 ${top.map((x) => `${esc(x.h.name)} ${x.s.current}${x.s.unit === "wk" ? " wk" : " d"}`).join(" · ")}</p>` : ""}
     <button class="btn btn-block btn-ghost" data-act="go" data-arg="habits">All habits</button></div>`;
 }
 
@@ -1941,7 +1971,7 @@ function exerciseStatus(item) {
   const res = suggest(item, ex);
   if (res.stall) return { ex, key: "deload", label: "Deload due", cls: "warn", note: res.note };
   if (res.up) return { ex, key: "up", label: `Ready: go up to ${fmtKg(res.weight)} kg`, cls: "ok" };
-  if (res.maxed) return { ex, key: "maxed", label: "Max load: add reps/tempo", cls: "acc" };
+  if (res.atMax || res.maxed) return { ex, key: "maxed", label: "At max load: reps/tempo", cls: "acc", note: res.note };
   // Count recent COMPLETE sessions in a row with no gain (same weight, no more reps).
   const full = hist.filter((h) => !h.missed && h.sets.length >= item.sets);
   let flat = 0;
@@ -1977,9 +2007,9 @@ function progressOverviewHTML() {
   if (p) for (const d of p.days) for (const it of d.items) if (!seen.has(it.exerciseId)) { seen.add(it.exerciseId); items.push({ ...it, day: d.name }); }
   const order = { deload: 0, stalling: 1, up: 2, maxed: 3, prog: 4, new: 5 };
   const st = items.map((it) => ({ ...exerciseStatus(it), day: it.day })).filter((x) => x.ex).sort((a, b) => order[a.key] - order[b.key]);
-  const counts = ["up", "prog", "stalling", "deload"].map((k) => st.filter((x) => x.key === k).length);
+  const counts = ["up", "prog", "stalling", "deload", "maxed"].map((k) => st.filter((x) => x.key === k).length);
   const status = `<div class="card"><h2>Exercise status</h2>
-    <p class="small muted">${counts[0]} ready to go up · ${counts[1]} progressing · ${counts[2]} stalling · ${counts[3]} deload due</p>
+    <p class="small muted">${counts[0]} ready to go up · ${counts[1]} progressing · ${counts[2]} stalling · ${counts[3]} deload due${counts[4] ? ` · ${counts[4]} at max load` : ""}</p>
     <ul class="list">${st.filter((x) => x.key !== "new").map((x) => `<li data-act="openExProgress" data-arg="${x.ex.id}"><div class="grow"><div class="title">${esc(x.ex.name)}</div><div class="sub">${esc(x.day)}</div></div><span class="tag ${x.cls}">${esc(x.label)}</span></li>`).join("")}</ul>
     ${st.some((x) => x.key === "new") ? `<details><summary class="small muted">Not done yet (${st.filter((x) => x.key === "new").length})</summary><p class="small muted">${st.filter((x) => x.key === "new").map((x) => esc(x.ex.name)).join(", ")}</p></details>` : ""}
     <p class="small muted">Tap an exercise for its chart. "Stalling" = same weight, no extra reps in complete sessions; at ${S.settings.stallSessions} the app suggests a deload. Sessions with skipped sets don't count.</p></div>`;
@@ -2294,12 +2324,40 @@ async function exportJSON() {
   try { downloadBlob(backupBlob(await buildBackup()), backupName()); await markExported(); toast("Backup saved to Downloads"); }
   catch (err) { console.error(err); toast("Export failed: " + err.message, 5000); }
 }
+/* Share the backup (Drive, Gmail…).
+   Why it failed before: Chrome/Brave on Android only allow sharing certain
+   file types, and .json / application/json is NOT on that list, so share()
+   was rejected even though canShare() said yes. The same JSON content is now
+   shared as a .txt (text/plain) file, which is allowed. Import accepts it.
+   If sharing still fails, we fall back to a normal download plus steps. */
+let shareFile = null;
+async function prepareShareFile() {
+  // Built in advance so the share call happens straight from your tap
+  // (browsers block share() if too much waiting happens after the tap).
+  shareFile = new File([JSON.stringify(await buildBackup(), null, 1)], backupName().replace(/\.json$/, ".txt"), { type: "text/plain" });
+}
 async function shareBackup() {
   try {
-    const file = new File([backupBlob(await buildBackup())], backupName(), { type: "application/json" });
+    if (!shareFile) await prepareShareFile();
+    const file = shareFile; shareFile = null;
+    if (navigator.canShare && !navigator.canShare({ files: [file] })) throw Object.assign(new Error("Files can't be shared here"), { name: "NotAllowedError" });
     await navigator.share({ files: [file], title: "WolfFit backup" });
     await markExported(); toast("Backup shared");
-  } catch (err) { if (err.name !== "AbortError") { console.error(err); toast("Share failed — use Export instead", 4000); } }
+  } catch (err) {
+    if (err.name === "AbortError") return;     // you closed the share sheet
+    console.warn("share failed:", err.name, err.message); await shareFallback(err);
+  }
+}
+async function shareFallback(err) {
+  try { downloadBlob(backupBlob(await buildBackup()), backupName()); await markExported(); } catch { /* shown below */ }
+  openSheet(`<h2>Sharing didn't work</h2>
+    <p class="muted small">Your browser refused the share (${esc(err.name || "error")}). The backup was saved to <b>Downloads</b> instead.</p>
+    <h3>Send it to Drive or email</h3>
+    <ol class="small"><li>Open the <b>Files</b> app (or Brave menu → <b>Downloads</b>).</li>
+      <li>Find <b>${esc(backupName())}</b>, long-press it.</li>
+      <li>Tap <b>Share</b> → Drive (or Gmail) → Save/Send.</li></ol>
+    <p class="muted small">Or open the Drive app → <b>+</b> → Upload → pick the file from Downloads.</p>
+    <div class="sheet-actions"><span></span><button class="btn btn-primary" data-act="closeSheet">OK</button></div>`);
 }
 
 function csvCell(v) { if (v === null || v === undefined) return ""; const s = String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
@@ -2492,10 +2550,48 @@ async function renderHome() {
       <button class="btn btn-block" data-act="startWorkout" data-arg="busy">Busy Day Mode (~${dayMinutes(n.day, true)} min)</button>`
       : `<button class="btn btn-block" data-act="go" data-arg="workout">See the week</button>`}</div>`;
   } else html = `<div class="card"><p>No program yet.</p><button class="btn btn-block" data-act="go" data-arg="workout">Set up a program</button></div>`;
-  $("#home-next").innerHTML = html + weekReviewHTML();
+  // Phase 4 dashboard order: next workout → today's habits → this week → last-week review (Mon–Wed only)
+  $("#home-next").innerHTML = html;
   $("#home-habits").innerHTML = homeHabitsHTML();
-  renderKV($("#home-storage"), await storageRows());
+  const dow = DOW(new Date());
+  $("#home-week").innerHTML = thisWeekHTML() + (dow <= 2 ? weekReviewHTML() : "");
 }
+
+/** Phase 4: "This week" summary: workouts, habit %, weight trend, goal, streaks. */
+function thisWeekHTML() {
+  const ws = weekStart(new Date()), a = ymd(ws), b = ymd(addDays(ws, 6));
+  const doneDays = new Set(S.sessions.filter((x) => x.date >= a && x.date <= b).map((x) => x.date));
+  const planned = plannedPerWeek();
+  const p = activeProgram(), sc = p ? p.schedule || defaultSchedule(p) : null;
+  // Mon–Sun dots: filled = trained, ring = planned training day, faint = rest
+  const dots = WEEKDAYS.map((wd, i) => {
+    const ds = ymd(addDays(ws, i)), trained = doneDays.has(ds), plan = sc && sc.mode === "weekly" && sc.week[i];
+    return `<div class="wdot ${trained ? "on" : plan ? "plan" : ""} ${ds === today() ? "today" : ""}"><span>${wd[0]}</span></div>`;
+  }).join("");
+  const hPct = S.habits.length ? weekCompletion(ws) : null;
+  const wts = S.metrics.filter((m) => m.weightKg), ma = movingAvg(wts);
+  const now = ma.length ? ma[ma.length - 1] : null;
+  const prev = now ? ma.filter((q) => q.x <= now.x - 7 * DAY_MS).pop() : null;
+  const d = now && prev ? round2(now.y - prev.y) : null;
+  const arrow = d == null ? "" : d < 0 ? "↓" : d > 0 ? "↑" : "→";
+  const g = S.bodyGoal, lw = latestWaist();
+  let goal = "";
+  if (g && g.waistCm != null && lw && g.start && g.start.waistCm != null) {
+    const span = g.start.waistCm - g.waistCm, pct = span ? Math.max(0, Math.min(100, ((g.start.waistCm - lw.waistCm) / span) * 100)) : 100;
+    goal = `<div class="small" style="margin-top:8px">Waist goal: ${fmtKg(lw.waistCm)} → ${fmtKg(g.waistCm)} cm</div><div class="track"><div class="fill ${pct >= 100 ? "okfill" : ""}" style="width:${pct}%"></div></div>`;
+  }
+  const top = S.habits.map((h) => ({ h, s: streaks(h) })).filter((x) => x.s.current > 1).sort((x, y) => y.s.current - x.s.current).slice(0, 3);
+  return `<div class="card"><div class="row"><h2 class="grow">This week</h2><span class="muted small">${shortDay(a)} – ${shortDay(b)}</span></div>
+    <div class="wdots">${dots}</div>
+    <div class="grid3" style="margin-top:10px">
+      <div class="stat"><div class="big">${doneDays.size}${planned ? "/" + planned : ""}</div><div class="muted">workouts</div></div>
+      <div class="stat"><div class="big">${hPct ?? "—"}${hPct != null ? "%" : ""}</div><div class="muted">habits</div></div>
+      <div class="stat"><div class="big">${now ? fmtKg(Math.round(now.y * 10) / 10) : "—"}</div><div class="muted">kg avg ${d != null ? `${arrow}${fmtKg(Math.abs(d))}` : ""}</div></div></div>
+    ${goal}
+    ${top.length ? `<p class="small" style="margin-top:8px">🔥 ${top.map((x) => `${esc(x.h.name)} ${x.s.current}${x.s.unit === "wk" ? " wk" : " d"}`).join(" · ")}</p>` : ""}
+    <button class="btn btn-block btn-ghost" data-act="goProgress">Progress & body →</button></div>`;
+}
+ACT.goProgress = () => { S.historyTab = "progress"; S.progView = "overview"; location.hash = "history"; };
 
 /** Review of last week (Mon–Sun). On Mondays it's titled "Monday review". */
 function weekReviewHTML() {
@@ -2525,6 +2621,8 @@ function weekReviewHTML() {
 }
 
 async function refreshSettings() {
+  // Fresh share file every time Settings is shown (data can't change while you're on it).
+  if (navigator.share) prepareShareFile().catch(() => {});
   // Equipment summary
   const eq = S.equipment, sum = equipSummary(eq);
   $("#equip-card").innerHTML = `<div class="kv">
@@ -2600,7 +2698,7 @@ async function start() {
   $("#btn-wipe").onclick = wipeAll;
   $("#btn-persist").onclick = async () => { await requestPersistence(); refreshSettings(); toast(persistState === "granted" ? "Persistent storage granted" : "Browser still says no — keep exporting"); };
   try {
-    if (navigator.canShare && navigator.canShare({ files: [new File(["{}"], "t.json", { type: "application/json" })] })) {
+    if (navigator.share) {   // show it whenever share exists; failures fall back to a download + steps
       $("#btn-share").hidden = false; $("#btn-share").onclick = shareBackup;
     }
   } catch { /* not supported */ }

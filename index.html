@@ -29,15 +29,13 @@
        Most content is drawn by the render…() functions in app.js. -->
   <main id="main">
 
-    <!-- HOME (full dashboard in Phase 4) -->
+    <!-- HOME dashboard: next workout, today's habits, this week -->
     <section class="view" id="view-home" data-title="Home">
       <div id="home-next"></div>
       <!-- Today's habits checklist (filled by renderHome -> homeHabitsHTML) -->
       <div id="home-habits"></div>
-      <div class="card">
-        <h2>Data on this phone</h2>
-        <div id="home-storage" class="kv"></div>
-      </div>
+      <!-- This week summary + Monday review (Phase 4). Storage details live in Settings. -->
+      <div id="home-week"></div>
     </section>
 
     <!-- WORKOUT: Today / Program / Library, or the Active Workout screen -->
@@ -91,7 +89,7 @@
         <h2>Restore</h2>
         <p class="muted small">Pick a WolfFit backup file. You'll see a preview before anything is replaced.</p>
         <!-- The real file input is hidden; the big button below opens it. -->
-        <input type="file" id="file-import" accept="application/json,.json" hidden>
+        <input type="file" id="file-import" accept="application/json,.json,text/plain,.txt" hidden>
         <button id="btn-import" class="btn btn-block">Import backup…</button>
         <div id="import-preview"></div>
       </div>

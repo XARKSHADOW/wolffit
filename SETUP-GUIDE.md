@@ -330,3 +330,32 @@ For anything that must actually ping you (water through the day, bedtime cutoff)
 - [ ] Progress → Overview shows Consistency, Exercise status and PR board
 - [ ] Tap an exercise in status → it opens its chart
 - [ ] Export a backup after setting a goal (the goal is in the file)
+
+---
+
+# Phase 4 / v4.0.0: dashboard, equipment ceiling, share fix (schema v4, no data change)
+
+## What changed
+- **Home dashboard**, top to bottom:
+  1. Today's workout.
+  2. Today's habits.
+  3. **This week:** Mon–Sun dots (green = trained, orange ring = planned), workouts done vs planned, habit %, 7-day average weight with its change, waist-goal bar, top streaks.
+  4. **Last week** review (shown Mon–Wed only).
+  - Storage details moved off Home; they're in Settings.
+- **Equipment ceiling.** Once a lift reaches the heaviest load your plates allow (10 kg per dumbbell in a pair, 18.5 kg single, 20.5 kg barbell), the app stops suggesting more weight.
+  - It suggests +1 rep per session up to about 20 reps, then a slower lowering, pauses, or a harder version. Examples: floor press → 2 s pause or one-arm; goblet squat → Bulgarian split squat; RDL → single-leg RDL.
+  - A lift at max load is **never** marked stalled or deload due because of it. Progress → Overview shows it as "At max load".
+  - Lifts below max still get normal stall/deload advice.
+  - If you buy more plates, update Settings → Equipment and the ceiling moves up automatically.
+- **Share backup to Drive / email fixed.**
+  - **Cause:** Chrome-based browsers on Android (Brave included) refuse to share `.json` files. Only certain file types are allowed, even though the browser says sharing is supported.
+  - **Fix:** the backup is now shared as `wolffit-backup-DATE.txt`. It contains the same data, and **Import accepts .txt and .json**.
+  - **If sharing is still refused:** the app saves the backup to Downloads and shows the steps: Files app → Downloads → long-press the file → Share → Drive/Gmail.
+
+## Phase 4 test checklist
+- [ ] Update to 4.0.0 (Settings → About)
+- [ ] Home shows Today's workout, Today's habits and This week (dots, workouts, habits %, weight)
+- [ ] Settings → **Share backup to Drive / email** → pick Drive → it saves `wolffit-backup-….txt`
+- [ ] Settings → Import → pick that .txt from Drive/Downloads → the preview appears (don't confirm unless you mean to restore)
+- [ ] Progress → Overview: any lift you log at 10 kg per dumbbell shows "At max load", not "Deload due"
+- [ ] Airplane-mode check one more time (the app opens and works)
