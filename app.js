@@ -27,13 +27,13 @@
    --------------------------------------------------------------------- */
 
 // Shown in Settings > About. Keep in step with VERSION in sw.js.
-const APP_VERSION = "2.2.1";
+const APP_VERSION = "3.0.0";
 
 // DATA SCHEMA VERSION = IndexedDB version number.
 // Rule: when a future phase changes how data is stored, bump this by 1 and
 // add a matching entry in MIGRATIONS (and EXPORT_MIGRATIONS for old backup
 // files). Never edit an old migration.
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const DB_NAME = "wolffit";
 
@@ -137,6 +137,19 @@ function defaultSchedule(program) {
   const week = [null, null, null, null, null, null, null];
   program.days.slice(0, 7).forEach((d, i) => { week[SLOT_ORDER[i]] = d.id; });
   return { mode: "weekly", week };
+}
+
+/* STARTER HABITS (all editable/removable). Days: 0 = Monday. */
+function seedHabits() {
+  const created = today();
+  return [
+    { id: "h-workout", name: "Workout done", type: "yesno", freq: { kind: "days", days: [0, 1, 3, 4], times: 4 }, grace: true, autoKey: "workout", syncSchedule: true },
+    { id: "h-water", name: "Water", type: "number", target: 2.5, unit: "L", step: 0.25, freq: { kind: "daily", days: [], times: 7 }, grace: true },
+    { id: "h-protein", name: "Protein", type: "number", target: 135, unit: "g", step: 10, freq: { kind: "daily", days: [], times: 7 }, grace: true, autoKey: "protein" },
+    { id: "h-sleep", name: "Sleep", type: "number", target: 7, unit: "h", step: 0.5, freq: { kind: "daily", days: [], times: 7 }, grace: true },
+    { id: "h-steps", name: "Steps", type: "number", target: 8000, unit: "steps", step: 1000, freq: { kind: "daily", days: [], times: 7 }, grace: true },
+    { id: "h-nolate", name: "No late-night eating", type: "yesno", freq: { kind: "daily", days: [], times: 7 }, grace: true, reminder: "21:00" }
+  ].map((h, i) => ({ ...h, order: i, createdAt: created, reminder: h.reminder || null }));
 }
 
 /** Build the seed records (used by migration 2, delete-all and old-backup import). */
@@ -316,8 +329,13 @@ const MIGRATIONS = {
       if (!c.value.schedule) { const p = c.value; p.schedule = defaultSchedule(p); c.update(p); }
       c.continue();
     };
+  },
+  4(db, tx) {
+    // Phase 3: starter habits (only if you have none yet).
+    const st = tx.objectStore("habits");
+    st.count().onsuccess = (e) => { if (!e.target.result) seedHabits().forEach((h) => st.put(h)); };
   }
-  // 4(db, tx) { … future change goes here … }
+  // 5(db, tx) { … future change goes here … }
 };
 
 /* BACKUP FILES from older versions are upgraded step by step before import. */
@@ -332,6 +350,10 @@ const EXPORT_MIGRATIONS = {
   },
   3(data) {
     (data.programs || []).forEach((p) => { if (!p.schedule && Array.isArray(p.days)) p.schedule = defaultSchedule(p); });
+    return data;
+  },
+  4(data) {
+    if (!data.habits || !data.habits.length) data.habits = seedHabits();
     return data;
   }
 };
@@ -397,7 +419,9 @@ const S = {
 };
 
 async function loadState() {
-  const [ex, progs, sess, mets] = await Promise.all([db.getAll("exercises"), db.getAll("programs"), db.getAll("sessions"), db.getAll("bodyMetrics")]);
+  const [ex, progs, sess, mets, habits, hlogs] = await Promise.all([db.getAll("exercises"), db.getAll("programs"), db.getAll("sessions"), db.getAll("bodyMetrics"), db.getAll("habits"), db.getAll("habitLogs")]);
+  S.habits = habits.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  S.hlogs = Object.fromEntries(hlogs.map((l) => [l.id, l.value]));
   S.exercises = ex.sort((a, b) => a.name.localeCompare(b.name));
   S.exById = Object.fromEntries(ex.map((e) => [e.id, e]));
   S.programs = progs;
@@ -493,6 +517,7 @@ function renderCurrent() {
   if (currentView === "home") renderHome();
   if (currentView === "workout") renderWorkout();
   if (currentView === "history") renderHistory();
+  if (currentView === "habits") renderHabits();
   if (currentView === "settings") refreshSettings();
 }
 
@@ -869,13 +894,13 @@ document.addEventListener("change", (e) => {
     const p = editingProgram(); const sc = p.schedule || defaultSchedule(p);
     if (e.target.id === "sched-mode") sc.mode = e.target.value;
     else sc.week[+e.target.dataset.wd] = e.target.value || null;
-    p.schedule = sc; saveProgram(p).then(() => toast("Schedule saved"));
+    p.schedule = sc; saveProgram(p).then(syncWorkoutHabit).then(loadState).then(() => toast("Schedule saved"));
   }
 });
 
 ACT.activateProgram = async () => {
   await db.setMeta("rotation", { programId: S.editProgramId, nextIndex: 0 });
-  await loadState(); renderWorkout(); toast("Active program changed");
+  await loadState(); await syncWorkoutHabit(); await loadState(); renderWorkout(); toast("Active program changed");
 };
 
 function textSheet(title, label, value, act, arg = "") {
@@ -1319,7 +1344,8 @@ ACT.finishWorkout = async () => {
   // Rotation: the day after the one you just did is next (missed days don't matter).
   const prog = S.programs.find((p) => p.id === s.programId);
   if (prog && S.rotation && S.rotation.programId === prog.id) await db.setMeta("rotation", { programId: prog.id, nextIndex: (s.dayIndex + 1) % prog.days.length });
-  // Phase 3 hook: auto-tick the "Workout done" habit here.
+  await loadState();
+  await autoTickWorkout(rec.date);   // Phase 3: tick "Workout done" automatically
   await endActive();
   await loadState();
   showSummary(rec);
@@ -1424,6 +1450,307 @@ function updateWake() { const el = $("#wake-status"); if (el) el.textContent = w
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && S.active) { keepAwake(true); tickRest(); }
 });
+
+/* ---------------------------------------------------------------------
+   8b. HABIT TRACKER (Phase 3)
+   Habit: { id, name, type: "yesno"|"number", target, unit, step,
+            freq: { kind: "daily"|"days"|"weekly", days:[0..6 Mon=0], times },
+            grace, reminder:"HH:MM"|null, autoKey: "workout"|"protein"|null,
+            syncSchedule, order, createdAt }
+   Log:   { id: "habitId|YYYY-MM-DD", habitId, date, value }  (yes/no → 1 or 0)
+   --------------------------------------------------------------------- */
+const DOW = (d) => (d.getDay() + 6) % 7;     // Monday = 0 … Sunday = 6
+
+function habitTarget(h) {
+  if (h.autoKey === "protein") { const p = proteinTarget(); if (p) return p.grams; }
+  return h.type === "yesno" ? 1 : (h.target || 1);
+}
+const logVal = (h, date) => S.hlogs[h.id + "|" + date] || 0;
+const isDone = (h, date) => logVal(h, date) >= habitTarget(h) - 1e-9;
+function isDue(h, d) {
+  const f = h.freq || { kind: "daily" };
+  if (f.kind === "days") return (f.days || []).includes(DOW(d));
+  return true;   // daily, and weekly-X (any day counts toward the week)
+}
+function weekCount(h, anyDate) {
+  const ws = weekStart(anyDate); let n = 0;
+  for (let i = 0; i < 7; i++) if (isDone(h, ymd(addDays(ws, i)))) n++;
+  return n;
+}
+function freqText(h) {
+  const f = h.freq || { kind: "daily" };
+  if (f.kind === "days") return (f.days || []).slice().sort().map((i) => WEEKDAYS[i]).join(" ") || "no days";
+  if (f.kind === "weekly") return `${f.times}× a week`;
+  return "Every day";
+}
+function habitStart(h) {
+  let start = (h.createdAt || today()).slice(0, 10);
+  for (const k in S.hlogs) if (k.startsWith(h.id + "|")) { const d = k.split("|")[1]; if (d < start) start = d; }
+  return parseYmd(start);
+}
+
+/** Current + best streak. Days for daily/specific-days habits, weeks for X-per-week.
+ *  Grace (if on): one miss is forgiven per 7 due days (or per 4 weeks) without
+ *  resetting the streak — it just doesn't add to it. Today never breaks a streak. */
+function streaks(h) {
+  const now = new Date(), todayS = today();
+  let run = 0, best = 0, lastGrace = -99, idx = 0, graceToday = false;
+  if ((h.freq || {}).kind === "weekly") {
+    for (let w = weekStart(habitStart(h)); w <= now; w = addDays(w, 7), idx++) {
+      const met = weekCount(h, w) >= h.freq.times;
+      const current = ymd(w) === ymd(weekStart(now));
+      if (met) run++;
+      else if (current) { /* week not over yet */ }
+      else if (h.grace && idx - lastGrace >= 4) lastGrace = idx;
+      else run = 0;
+      best = Math.max(best, run);
+    }
+    return { current: run, best, unit: "wk" };
+  }
+  for (let d = habitStart(h); ymd(d) <= todayS; d = addDays(d, 1)) {
+    if (!isDue(h, d)) continue;
+    const ds = ymd(d);
+    if (isDone(h, ds)) run++;
+    else if (ds === todayS) { /* still time today */ }
+    else if (h.grace && idx - lastGrace >= 7) { lastGrace = idx; graceToday = true; }
+    else run = 0;
+    idx++;
+    best = Math.max(best, run);
+  }
+  return { current: run, best, unit: "d", graceUsed: idx - lastGrace < 7 };
+}
+
+/** Share of due habit-days completed in the week starting `ws` (up to today). */
+function weekCompletion(ws) {
+  let due = 0, done = 0;
+  const end = Math.min(6, Math.floor((new Date() - ws) / DAY_MS));
+  if (end < 0) return null;
+  for (const h of S.habits) {
+    if ((h.freq || {}).kind === "weekly") { if (addDays(ws, 6) < habitStart(h)) continue; due += 1; done += Math.min(1, weekCount(h, ws) / h.freq.times); continue; }
+    for (let i = 0; i <= end; i++) { const d = addDays(ws, i), ds = ymd(d); if ((ds === today() || d < habitStart(h)) && !isDone(h, ds)) continue; /* today still open / before the habit existed: not a miss */ if (isDue(h, d)) { due++; if (isDone(h, ds)) done++; } }
+  }
+  return due ? Math.round((done / due) * 100) : null;
+}
+
+async function setHabit(h, date, value) {
+  value = Math.max(0, round2(value));
+  const id = h.id + "|" + date;
+  if (value === 0) await db.del("habitLogs", id); else await db.put("habitLogs", { id, habitId: h.id, date, value });
+  if (value === 0) delete S.hlogs[id]; else S.hlogs[id] = value;
+}
+
+/** Called when a workout is saved: tick "Workout done" for that day. */
+async function autoTickWorkout(date) {
+  for (const h of S.habits.filter((x) => x.autoKey === "workout")) await setHabit(h, date, 1);
+}
+/** Keep "Workout done" days in step with the active program's schedule. */
+async function syncWorkoutHabit() {
+  const p = activeProgram(); if (!p) return;
+  for (const h of S.habits.filter((x) => x.autoKey === "workout" && x.syncSchedule)) {
+    const sc = p.schedule || defaultSchedule(p);
+    h.freq = sc.mode === "weekly"
+      ? { kind: "days", days: sc.week.map((id, i) => (id ? i : -1)).filter((i) => i >= 0), times: sc.week.filter(Boolean).length }
+      : { kind: "weekly", times: Math.min(7, p.days.length), days: [] };
+    await db.put("habits", h);
+  }
+}
+
+/* ---------- One habit row (used on Habits tab and Home) ---------- */
+function habitRowHTML(h, date, compact) {
+  const v = logVal(h, date), t = habitTarget(h), done = isDone(h, date);
+  const st = streaks(h);
+  const streak = st.current ? `<span class="tag ${done ? "ok" : ""}">🔥 ${st.current}${st.unit === "wk" ? " wk" : ""}</span>` : "";
+  const wk = (h.freq || {}).kind === "weekly" ? `<span class="tag">${weekCount(h, parseYmd(date))}/${h.freq.times} this week</span>` : "";
+  const auto = h.autoKey === "workout" ? `<span class="tag acc">auto</span>` : "";
+  if (h.type === "yesno") {
+    return `<li class="habit ${done ? "hdone" : ""}">
+      <button class="hcheck" data-act="hToggle" data-arg="${h.id}" aria-label="Toggle ${esc(h.name)}">${done ? "✓" : ""}</button>
+      <div class="grow" data-act="hDetail" data-arg="${h.id}"><div class="title">${esc(h.name)}</div><div class="sub">${streak}${wk}${auto}</div></div></li>`;
+  }
+  const pct = Math.min(100, (v / t) * 100);
+  return `<li class="habit ${done ? "hdone" : ""}">
+    <div class="grow"><div class="row"><div class="grow title" data-act="hDetail" data-arg="${h.id}">${esc(h.name)}</div>
+      <div class="hval">${fmtKg(v)} / ${fmtKg(t)} ${esc(h.unit || "")}</div></div>
+      <div class="track"><div class="fill ${done ? "okfill" : ""}" style="width:${pct}%"></div></div>
+      <div class="sub">${streak}${wk}${h.autoKey === "protein" ? '<span class="tag">target from your weight</span>' : ""}</div></div>
+    <div class="hbtns"><button class="btn btn-sm" data-act="hStep" data-arg="${h.id}|-1">−</button>
+      <button class="btn btn-sm btn-primary" data-act="hStep" data-arg="${h.id}|1">+${fmtKg(h.step || 1)}</button>
+      ${compact ? "" : `<button class="btn btn-sm btn-ghost" data-act="hSet" data-arg="${h.id}">Set</button>`}</div></li>`;
+}
+
+/* ---------- Habits tab ---------- */
+S.habitDate = null;
+function renderHabits() {
+  const date = S.habitDate || today();
+  const d = parseYmd(date);
+  const due = S.habits.filter((h) => isDue(h, d));
+  const notDue = S.habits.filter((h) => !isDue(h, d));
+  const wPct = weekCompletion(weekStart(new Date()));
+  const lastPct = weekCompletion(addDays(weekStart(new Date()), -7));
+  const doneN = due.filter((h) => isDone(h, date)).length;
+  $("#view-habits").innerHTML = `
+    <div class="card"><div class="row">
+      <button class="btn btn-sm" data-act="hDay" data-arg="-1" ${date <= ymd(addDays(new Date(), -30)) ? "disabled" : ""}>‹</button>
+      <div class="grow" style="text-align:center"><b>${date === today() ? "Today" : fmtDay(date)}</b><div class="muted small">${doneN} of ${due.length} done</div></div>
+      <button class="btn btn-sm" data-act="hDay" data-arg="1" ${date >= today() ? "disabled" : ""}>›</button></div>
+      <div class="grid2" style="margin-top:10px">
+        <div class="stat"><div class="big">${wPct ?? "—"}%</div><div class="muted">this week</div></div>
+        <div class="stat"><div class="big">${lastPct ?? "—"}${lastPct != null ? "%" : ""}</div><div class="muted">last week</div></div></div></div>
+    <div class="card"><ul class="list">${due.map((h) => habitRowHTML(h, date)).join("") || `<li class="muted">Nothing scheduled.</li>`}</ul></div>
+    ${notDue.length ? `<details class="card"><summary class="muted">Not scheduled ${date === today() ? "today" : "this day"} (${notDue.length})</summary><ul class="list">${notDue.map((h) => habitRowHTML(h, date)).join("")}</ul></details>` : ""}
+    <button class="btn btn-primary btn-block" data-act="hEdit" data-arg="">+ New habit</button>
+    <div class="card"><h2>Reminders</h2><p class="muted small">Honest limit: this app has no server, so it <b>can't send reliable notifications</b> when it's closed. Reminder times you set show as a banner when you open WolfFit. For anything that must ping you (water, bedtime), set a repeating <b>phone alarm</b> in the Clock app.</p></div>`;
+}
+ACT.hDay = (d) => { const cur = parseYmd(S.habitDate || today()); const n = ymd(addDays(cur, +d.arg)); S.habitDate = n > today() ? today() : n; renderHabits(); };
+const habitById = (id) => S.habits.find((h) => h.id === id);
+const habitDateFor = (el) => (el && el.closest("#view-home") ? today() : S.habitDate || today());
+function rerenderHabitsEverywhere() { if (currentView === "habits") renderHabits(); if (currentView === "home") renderHome(); }
+
+ACT.hToggle = async (d, el) => {
+  const h = habitById(d.arg), date = habitDateFor(el);
+  await setHabit(h, date, isDone(h, date) ? 0 : 1);
+  if (navigator.vibrate && isDone(h, date)) navigator.vibrate(30);
+  rerenderHabitsEverywhere();
+};
+ACT.hStep = async (d, el) => {
+  const [id, dir] = d.arg.split("|"); const h = habitById(id), date = habitDateFor(el);
+  const was = isDone(h, date);
+  await setHabit(h, date, logVal(h, date) + (+dir) * (h.step || 1));
+  if (!was && isDone(h, date)) { toast(`✓ ${h.name} target hit`); if (navigator.vibrate) navigator.vibrate(30); }
+  rerenderHabitsEverywhere();
+};
+ACT.hSet = (d) => {
+  const h = habitById(d.arg), date = S.habitDate || today();
+  openSheet(`<h2>${esc(h.name)}</h2><p class="muted small">${date === today() ? "Today" : fmtDay(date)} · target ${fmtKg(habitTarget(h))} ${esc(h.unit || "")}</p>
+    <label class="f"><span>Amount (${esc(h.unit || "")})</span><input type="number" id="hs-v" step="any" min="0" value="${logVal(h, date) || ""}" inputmode="decimal"></label>
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="hSetSave" data-arg="${h.id}">Save</button></div>`);
+  setTimeout(() => $("#hs-v") && $("#hs-v").focus(), 50);
+};
+ACT.hSetSave = async (d) => {
+  const h = habitById(d.arg); const v = parseFloat($("#hs-v").value) || 0;
+  await setHabit(h, S.habitDate || today(), v); closeSheet(); rerenderHabitsEverywhere();
+};
+
+/* Detail sheet: streaks, weekly %, monthly heatmap. */
+S.heatMonth = null;
+ACT.hDetail = (d) => { S.heatMonth = null; habitDetail(d.arg); };
+function habitDetail(id) {
+  const h = habitById(id); if (!h) return;
+  const st = streaks(h);
+  const m = S.heatMonth || new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const daysIn = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate(), lead = DOW(m);
+  let cells = WEEKDAYS.map((w) => `<div class="dow">${w[0]}</div>`).join("");
+  for (let i = 0; i < lead; i++) cells += `<div></div>`;
+  let dueN = 0, doneN = 0;
+  for (let i = 1; i <= daysIn; i++) {
+    const dt = new Date(m.getFullYear(), m.getMonth(), i), ds = ymd(dt);
+    const future = ds > today(), due = isDue(h, dt);
+    const p = Math.min(1, logVal(h, ds) / habitTarget(h));
+    if (due && !future) { dueN++; if (p >= 1) doneN++; }
+    const bg = p >= 1 ? "var(--ok)" : p > 0 ? `rgba(48,164,108,${0.25 + p * 0.5})` : "var(--card-2)";
+    cells += `<div class="hm ${due ? "" : "nd"} ${future ? "fut" : ""} ${ds === today() ? "today" : ""}" style="background:${bg}">${i}</div>`;
+  }
+  const wk = [0, -1, -2, -3].map((k) => { const ws = addDays(weekStart(new Date()), 7 * k); return { label: ws.toLocaleDateString(undefined, { day: "numeric", month: "short" }), pct: habitWeekPct(h, ws) }; });
+  openSheet(`<h2>${esc(h.name)}</h2><p class="muted small">${freqText(h)} · target ${fmtKg(habitTarget(h))} ${esc(h.unit || "")}${h.grace ? " · grace day on" : ""}${h.reminder ? ` · reminder ${h.reminder}` : ""}</p>
+    <div class="grid3">
+      <div class="stat"><div class="big">${st.current}</div><div class="muted">current ${st.unit === "wk" ? "weeks" : "streak"}</div></div>
+      <div class="stat"><div class="big">${st.best}</div><div class="muted">best</div></div>
+      <div class="stat"><div class="big">${dueN ? Math.round((doneN / dueN) * 100) : "—"}%</div><div class="muted">this month</div></div></div>
+    ${st.graceUsed ? `<p class="small warn">Grace day used recently: the next miss within a week resets the streak.</p>` : ""}
+    <div class="row" style="margin-top:10px"><button class="btn btn-sm" data-act="heatMove" data-arg="${h.id}|-1">‹</button>
+      <div class="grow" style="text-align:center"><b>${m.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</b></div>
+      <button class="btn btn-sm" data-act="heatMove" data-arg="${h.id}|1">›</button></div>
+    <div class="heat">${cells}</div>
+    <p class="muted small">Green = target hit, pale = partly, faded number = not scheduled that day.</p>
+    <h3>Weekly completion</h3>${wk.map((w) => `<div class="bar"><span>${w.label}</span><div class="track"><div class="fill" style="width:${w.pct ?? 0}%"></div></div><span class="n">${w.pct ?? "—"}${w.pct != null ? "%" : ""}</span></div>`).join("")}
+    <div class="sheet-actions"><button class="btn" data-act="hEdit" data-arg="${h.id}">Edit</button><button class="btn btn-primary" data-act="closeSheet">Close</button></div>`);
+}
+function habitWeekPct(h, ws) {
+  if (ws > new Date()) return null;
+  if ((h.freq || {}).kind === "weekly") return Math.round(Math.min(1, weekCount(h, ws) / h.freq.times) * 100);
+  const end = Math.min(6, Math.floor((new Date() - ws) / DAY_MS));
+  let due = 0, done = 0;
+  for (let i = 0; i <= end; i++) { const d = addDays(ws, i); if ((d < habitStart(h) || ymd(d) === today()) && !isDone(h, ymd(d))) continue; if (isDue(h, d)) { due++; if (isDone(h, ymd(d))) done++; } }
+  return due ? Math.round((done / due) * 100) : null;
+}
+ACT.heatMove = (d) => { const [id, k] = d.arg.split("|"); const m = S.heatMonth || new Date(new Date().getFullYear(), new Date().getMonth(), 1); S.heatMonth = new Date(m.getFullYear(), m.getMonth() + +k, 1); habitDetail(id); };
+
+/* Create / edit habit */
+ACT.hEdit = (d) => {
+  const h = habitById(d.arg) || { id: "", name: "", type: "yesno", target: 1, unit: "", step: 1, freq: { kind: "daily", days: [0, 1, 2, 3, 4, 5, 6], times: 3 }, grace: true, reminder: "" };
+  const f = h.freq || { kind: "daily" };
+  openSheet(`<h2>${h.id ? "Edit habit" : "New habit"}</h2>
+    <label class="f"><span>Name</span><input type="text" id="he-name" value="${esc(h.name)}" maxlength="40" placeholder="e.g. No sugary drinks"></label>
+    <label class="f"><span>Type</span><select id="he-type" onchange="document.getElementById('he-num').hidden=this.value!=='number'">
+      <option value="yesno" ${h.type === "yesno" ? "selected" : ""}>Yes / no</option><option value="number" ${h.type === "number" ? "selected" : ""}>Number with a target</option></select></label>
+    <div id="he-num" ${h.type === "number" ? "" : "hidden"}><div class="grid3">
+      <label class="f"><span>Daily target</span><input type="number" id="he-target" step="any" min="0" value="${h.target ?? ""}" inputmode="decimal" ${h.autoKey === "protein" ? "disabled" : ""}></label>
+      <label class="f"><span>Unit</span><input type="text" id="he-unit" value="${esc(h.unit || "")}" maxlength="10" placeholder="L, g, h…"></label>
+      <label class="f"><span>+ button adds</span><input type="number" id="he-step" step="any" min="0" value="${h.step ?? 1}" inputmode="decimal"></label></div>
+      ${h.autoKey === "protein" ? `<p class="muted small">Target is set automatically from your weight (1.6 g/kg).</p>` : ""}</div>
+    <label class="f"><span>How often</span><select id="he-freq" onchange="document.getElementById('he-days').hidden=this.value!=='days';document.getElementById('he-times-w').hidden=this.value!=='weekly'">
+      <option value="daily" ${f.kind === "daily" ? "selected" : ""}>Every day</option>
+      <option value="days" ${f.kind === "days" ? "selected" : ""}>Specific days</option>
+      <option value="weekly" ${f.kind === "weekly" ? "selected" : ""}>X times per week (any days)</option></select></label>
+    <div id="he-days" class="daychips" ${f.kind === "days" ? "" : "hidden"}>${WEEKDAYS.map((w, i) => `<label><input type="checkbox" value="${i}" ${(f.days || []).includes(i) ? "checked" : ""}><span>${w}</span></label>`).join("")}</div>
+    <label class="f" id="he-times-w" ${f.kind === "weekly" ? "" : "hidden"}><span>Times per week</span><input type="number" id="he-times" min="1" max="7" value="${f.times || 3}" inputmode="numeric"></label>
+    ${h.autoKey === "workout" ? `<label class="chk"><input type="checkbox" id="he-sync" ${h.syncSchedule ? "checked" : ""}> Follow my workout schedule automatically</label>` : ""}
+    <label class="chk"><input type="checkbox" id="he-grace" ${h.grace ? "checked" : ""}> Grace day: one miss a week doesn't reset the streak</label>
+    <label class="f"><span>In-app reminder time (optional)</span><input type="time" id="he-rem" value="${esc(h.reminder || "")}"></label>
+    ${h.id ? `<button class="btn btn-block btn-ghost" data-act="hDelete" data-arg="${h.id}">Delete habit</button>` : ""}
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="hSave" data-arg="${h.id}">Save</button></div>`);
+};
+ACT.hSave = async (d) => {
+  const name = $("#he-name").value.trim(); if (!name) { toast("Give it a name"); return; }
+  const old = habitById(d.arg) || { id: newId(), createdAt: today(), order: S.habits.length };
+  const kind = $("#he-freq").value;
+  const days = [...document.querySelectorAll("#he-days input:checked")].map((i) => +i.value);
+  if (kind === "days" && !days.length) { toast("Pick at least one day"); return; }
+  const h = { ...old, name, type: $("#he-type").value, grace: $("#he-grace").checked, reminder: $("#he-rem").value || null,
+    freq: { kind, days: kind === "days" ? days : [], times: Math.min(7, Math.max(1, parseInt($("#he-times").value, 10) || 3)) } };
+  if (h.type === "number") { h.target = parseFloat($("#he-target").value) || old.target || 1; h.unit = $("#he-unit").value.trim(); h.step = parseFloat($("#he-step").value) || 1; }
+  if ($("#he-sync")) h.syncSchedule = $("#he-sync").checked;
+  await db.put("habits", h); closeSheet(); await loadState(); if (h.syncSchedule) { await syncWorkoutHabit(); await loadState(); }
+  rerenderHabitsEverywhere(); toast("Habit saved");
+};
+ACT.hDelete = async (d) => {
+  const h = habitById(d.arg); closeSheet();
+  if (!(await confirmDialog({ title: "Delete habit?", text: `"${h.name}" and all its history will be deleted.` }))) return;
+  const d2 = await openDB(); const tx = d2.transaction(["habits", "habitLogs"], "readwrite");
+  tx.objectStore("habits").delete(h.id);
+  Object.keys(S.hlogs).filter((k) => k.startsWith(h.id + "|")).forEach((k) => tx.objectStore("habitLogs").delete(k));
+  await txDone(tx); await loadState(); rerenderHabitsEverywhere(); toast("Habit deleted");
+};
+
+/* In-app reminders: shown when the app is opened/resumed (no push possible offline). */
+async function checkReminders() {
+  const box = $("#banners"); box.querySelectorAll(".banner.remind").forEach((b) => b.remove());
+  if ((await db.getMeta("reminderDismissed")) === today()) return;
+  const now = new Date(), hm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const due = S.habits.filter((h) => h.reminder && h.reminder <= hm && isDue(h, now) && !isDone(h, today()));
+  if (!due.length) return;
+  const b = document.createElement("div"); b.className = "banner info remind";
+  b.innerHTML = `<span>⏰ Still to do: ${due.map((h) => esc(h.name)).join(", ")}</span>`;
+  const open = document.createElement("button"); open.className = "btn btn-primary"; open.textContent = "Open";
+  open.onclick = () => { location.hash = "habits"; };
+  const x = document.createElement("button"); x.className = "btn btn-ghost"; x.textContent = "✕";
+  x.onclick = async () => { await db.setMeta("reminderDismissed", today()); b.remove(); };
+  b.append(open, x); box.appendChild(b);
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.habits) { checkReminders(); rerenderHabitsEverywhere(); } });
+
+/* Home: compact today checklist + top streaks. */
+function homeHabitsHTML() {
+  const d = new Date(), date = today();
+  const due = S.habits.filter((h) => isDue(h, d));
+  if (!S.habits.length) return `<div class="card"><h2>Today's habits</h2><p class="muted">No habits yet.</p><button class="btn btn-block" data-act="go" data-arg="habits">Add habits</button></div>`;
+  const doneN = due.filter((h) => isDone(h, date)).length;
+  const top = S.habits.map((h) => ({ h, s: streaks(h) })).filter((x) => x.s.current > 0).sort((a, b) => b.s.current - a.s.current).slice(0, 3);
+  return `<div class="card"><div class="row"><h2 class="grow">Today's habits</h2><span class="muted small">${doneN}/${due.length}</span></div>
+    <ul class="list">${due.map((h) => habitRowHTML(h, date, true)).join("")}</ul>
+    ${top.length ? `<p class="small">🔥 ${top.map((x) => `${esc(x.h.name)} ${x.s.current}${x.s.unit === "wk" ? " wk" : " d"}`).join(" · ")}</p>` : ""}
+    <button class="btn btn-block btn-ghost" data-act="go" data-arg="habits">All habits</button></div>`;
+}
 
 /* ---------------------------------------------------------------------
    9. HISTORY TAB
@@ -1877,7 +2204,7 @@ async function wipeAll() {
   const ok = await confirmDialog({ title: "Delete ALL data?", text: "Every workout, habit and measurement on this phone will be erased. Your program and exercise library go back to the defaults. Export a backup first if you might want it back.", okText: "Delete everything" });
   if (!ok) return;
   const seed = seedRecords();
-  await replaceAllData({ meta: [{ key: "installedAt", value: new Date().toISOString() }, ...seed.meta], exercises: seed.exercises, programs: seed.programs });
+  await replaceAllData({ meta: [{ key: "installedAt", value: new Date().toISOString() }, ...seed.meta], exercises: seed.exercises, programs: seed.programs, habits: seedHabits() });
   await endActive();
   await loadState();
   toast("All data deleted");
@@ -1942,6 +2269,7 @@ async function renderHome() {
       : `<button class="btn btn-block" data-act="go" data-arg="workout">See the week</button>`}</div>`;
   } else html = `<div class="card"><p>No program yet.</p><button class="btn btn-block" data-act="go" data-arg="workout">Set up a program</button></div>`;
   $("#home-next").innerHTML = html + weekReviewHTML();
+  $("#home-habits").innerHTML = homeHabitsHTML();
   renderKV($("#home-storage"), await storageRows());
 }
 
@@ -2069,6 +2397,7 @@ async function start() {
   if (S.active && !location.hash) location.hash = "workout";
   showView();
   refreshBanners();
+  checkReminders();
   registerSW();
 }
 

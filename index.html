@@ -32,10 +32,8 @@
     <!-- HOME (full dashboard in Phase 4) -->
     <section class="view" id="view-home" data-title="Home">
       <div id="home-next"></div>
-      <div class="card">
-        <h2>Today's habits</h2>
-        <p class="muted">Habit tracker arrives in Phase 3.</p>
-      </div>
+      <!-- Today's habits checklist (filled by renderHome -> homeHabitsHTML) -->
+      <div id="home-habits"></div>
       <div class="card">
         <h2>Data on this phone</h2>
         <div id="home-storage" class="kv"></div>
@@ -45,11 +43,11 @@
     <!-- WORKOUT: Today / Program / Library, or the Active Workout screen -->
     <section class="view" id="view-workout" data-title="Workout" hidden></section>
 
-    <!-- HABITS (Phase 3) -->
+    <!-- HABITS: today's checklist, weekly %, streaks, heatmaps (built by renderHabits) -->
     <section class="view" id="view-habits" data-title="Habits" hidden>
       <div class="card">
         <h2>Habits</h2>
-        <p class="muted">Habit tracker arrives in Phase 3.</p>
+        <p class="muted">Loading…</p>
       </div>
     </section>
 

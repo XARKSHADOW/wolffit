@@ -235,3 +235,40 @@ details summary { min-height: 44px; display: flex; align-items: center; cursor: 
 .exphoto { width: 100%; border-radius: 12px; margin: 8px 0; display: block; }
 .warm { background: #16212b; border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
 .warm .row { margin: 4px 0; }
+
+/* ===================== Phase 3: habit tracker ===================== */
+/* One habit row. Yes/no habits get a big round tick button on the left
+   (easy to hit one-handed); number habits get − / + buttons on the right. */
+.habit .hcheck {
+  flex: 0 0 auto; width: 48px; height: 48px; border-radius: 50%;
+  border: 2px solid var(--muted); background: transparent; color: #111;
+  font-size: 1.4rem; font-weight: 800; padding: 0;
+}
+.habit.hdone .hcheck { background: var(--ok); border-color: var(--ok); }
+.habit.hdone .title { color: var(--ok); }
+.habit .row { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+.habit .row .title { min-width: 5em; }   /* long names push the value onto its own line instead of overlapping */
+.habit .hval { font-size: .85rem; color: var(--muted); white-space: nowrap; }
+.habit .hbtns { display: flex; gap: 6px; flex: 0 0 auto; }
+.habit .hbtns .btn { min-width: 44px; }
+
+/* Generic progress track (the .bar version above has its own sizing) */
+.track { height: 10px; background: var(--card-2); border-radius: 5px; overflow: hidden; margin: 6px 0 2px; }
+.fill { height: 100%; background: var(--accent); border-radius: 5px; transition: width .2s; }
+.fill.okfill { background: var(--ok); }
+
+/* Monthly heatmap: 7 columns, Monday first */
+.heat { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+.heat .dow { font-size: .75rem; color: var(--muted); padding: 4px 0; }
+.heat .hm { aspect-ratio: 1; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: .8rem; color: var(--text); }
+.heat .hm.nd { opacity: .35; }        /* not scheduled that day */
+.heat .hm.fut { opacity: .2; }        /* future */
+.heat .hm.today { outline: 2px solid var(--text); }
+.heat .hm.empty { visibility: hidden; }
+
+/* Day-of-week checkboxes in the habit editor, shown as chips */
+.daychips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.daychips label { position: relative; }
+.daychips input { position: absolute; opacity: 0; width: 0; height: 0; }
+.daychips span { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: 44px; border-radius: 10px; background: var(--card-2); color: var(--text); }
+.daychips input:checked + span { background: var(--accent); color: #111; font-weight: 700; }

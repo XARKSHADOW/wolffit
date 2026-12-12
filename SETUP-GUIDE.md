@@ -235,3 +235,50 @@ Update the same way (open online, tap **Update**).
 - [ ] History → View a finished workout → Edit a set → Save
 - [ ] History → Body shows a protein target once you've logged your weight
 - [ ] Home shows the Last week card (needs at least one workout or weigh-in from last week)
+
+---
+
+# Phase 3: habit tracker (app v3.0.0, data schema v4)
+
+## How to update
+Open WolfFit while online, then tap **Update** on the bar at the top. If the bar doesn't show, close the app fully and open it again. The upgrade adds 6 starter habits. Your workouts, weigh-ins and settings are kept.
+
+## What changed
+- **New Habits tab.** Shows today's checklist. Use ‹ › to fix the last 30 days, so missing a day of logging isn't a problem.
+- **Two habit types.**
+  - Yes/no habits have a big round tick button.
+  - Number habits have − / + buttons and a **Set** button to type an exact amount.
+- **Starter habits** (you can edit or delete any of them):
+  - Workout done: auto-ticked when you finish a workout, and it follows your Mon/Tue/Thu/Fri schedule.
+  - Water: 2.5 L, +0.25 per tap.
+  - Protein: the target is 1.6 g × your 7-day average weight, so it changes as your weight does.
+  - Sleep: 7 h.
+  - Steps: 8,000. Type in the number from your phone's step counter. WolfFit can't read the step sensor.
+  - No late-night eating: in-app reminder at 21:00.
+- **How often:** every day, specific days, or X times a week on any days.
+- **Streaks:** your current and best streak. With **grace day** on, one miss per 7 scheduled days doesn't reset the streak. It just doesn't add a day. Today never breaks a streak.
+- **Tap a habit's name** to see its streaks, a monthly heatmap (‹ › changes month) and weekly completion % for the last 4 weeks.
+- **Home** shows today's habits, with quick +/− and your top 3 streaks.
+- **Polish:** long habit names no longer overlap the numbers. Week % ignores today until you tick it, and ignores days before a habit existed.
+
+## Reminders: the honest version
+WolfFit has no server, so it **cannot send reliable notifications while it's closed**. Brave/Android may allow some tricks, but they're unreliable and get killed by battery savers, so I didn't fake it.
+
+What it does: when you open or switch back to the app after a habit's reminder time, a banner lists what's still undone. ✕ hides it for the rest of the day.
+
+For anything that must actually ping you (water through the day, bedtime cutoff), set a **repeating alarm in the phone's Clock app**.
+
+## Phase 3 test checklist
+- [ ] Update to v3.0.0 (Settings → About). Your old workouts are still in History.
+- [ ] Habits tab shows the starter habits. Workout done sits under "Not scheduled today" on Wed/Sat/Sun.
+- [ ] Tick No late-night eating, then tap again to untick.
+- [ ] Water: tap +0.25 ten times. It turns green with a "target hit" message.
+- [ ] Steps: Set → type a number → Save.
+- [ ] Protein target matches History → Body.
+- [ ] ‹ to yesterday, log something, then › back to today.
+- [ ] Finish a workout. Workout done is ticked automatically.
+- [ ] Tap a habit's name to see the heatmap, then use Edit → change frequency → Save.
+- [ ] New habit (e.g. "No sugary drinks", 5× a week) → then Delete it. An in-app confirm dialog appears.
+- [ ] Set a reminder time a minute from now, leave the app, come back. The banner appears.
+- [ ] Settings → Export. The file includes your habits.
+- [ ] Airplane mode: the Habits tab still works.
