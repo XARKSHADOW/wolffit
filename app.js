@@ -27,7 +27,7 @@
    --------------------------------------------------------------------- */
 
 // Shown in Settings > About. Keep in step with VERSION in sw.js.
-const APP_VERSION = "3.1.0";
+const APP_VERSION = "3.2.0";
 
 // DATA SCHEMA VERSION = IndexedDB version number.
 // Rule: when a future phase changes how data is stored, bump this by 1 and
@@ -415,7 +415,7 @@ const S = {
   equipment: DEFAULT_EQUIPMENT, settings: DEFAULT_SETTINGS, rotation: null, active: null,
   // UI state
   workoutTab: "today", historyTab: "calendar", calMonth: null, calSel: null,
-  progressEx: null, volWeek: 0, editProgramId: null, draft: {}
+  progressEx: null, progView: "overview", volWeek: 0, editProgramId: null, draft: {}
 };
 
 async function loadState() {
@@ -432,6 +432,7 @@ async function loadState() {
   S.settings = { ...DEFAULT_SETTINGS, ...(await db.getMeta("settings", {})) };
   S.rotation = await db.getMeta("rotation", null);
   S.active = await db.getMeta("activeSession", null);
+  S.bodyGoal = await db.getMeta("bodyGoal", null);   // v3.2: { waistCm, weightKg, byDate, start:{date,waistCm,weightKg} }
 }
 
 const activeProgram = () => S.programs.find((p) => S.rotation && p.id === S.rotation.programId) || S.programs[0] || null;
@@ -1872,6 +1873,13 @@ ACT.delSession = async (d) => {
 
 /* ---------- Progress per exercise ---------- */
 function progressHTML() {
+  const seg = `<div class="seg">${[["overview", "Overview"], ["exercise", "One exercise"]].map(([k, l]) => `<button data-act="progView" data-arg="${k}" class="${S.progView === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
+  return seg + (S.progView === "overview" ? progressOverviewHTML() : exerciseProgressHTML());
+}
+ACT.progView = (d) => { S.progView = d.arg; renderHistory(); };
+ACT.openExProgress = (d) => { S.progressEx = d.arg; S.progView = "exercise"; renderHistory(); };
+
+function exerciseProgressHTML() {
   const done = [...new Set(S.sessions.flatMap((s) => s.exercises.filter((e) => e.sets.length).map((e) => e.exerciseId)))];
   if (!done.length) return `<div class="card"><p class="muted">Log a workout to see progress charts.</p></div>`;
   if (!S.progressEx || !done.includes(S.progressEx)) S.progressEx = done[0];
@@ -1888,13 +1896,102 @@ function progressHTML() {
       <div class="stat"><div class="big">${hist.length}</div><div class="muted">sessions</div></div>
     </div>
     <canvas class="chart" id="chart-progress"></canvas>
-    <p class="muted small">${bw ? "Line: best reps per session." : "Orange: estimated 1RM per session. Grey: heaviest weight used."}</p></div>
+    <p class="muted small">${bw ? "Line: best reps per session." : "Orange: estimated 1RM per session (strength trend). Grey: heaviest weight used."}</p>
+    ${trendText(hist, bw)}</div>
     <div class="card"><h2>Sessions</h2><ul class="list">${hist.slice(0, 12).map((h) => `<li><div class="grow"><div class="title">${fmtDay(h.date)}</div>
       <div class="sub">${h.sets.map((st) => (st.weight != null ? fmtKg(st.weight) + "×" : "") + st.reps).join(", ")}</div></div></li>`).join("")}</ul></div>`;
 }
 function historyName(id) { for (const s of S.sessions) for (const e of s.exercises) if (e.exerciseId === id) return e.name; return id; }
 
+/** One-line strength trend: best e1RM (or reps) of the last 3 sessions vs the 3 before. */
+function trendText(hist, bw) {
+  if (hist.length < 4) return `<p class="small muted">Trend appears after 4 sessions of this exercise.</p>`;
+  const score = (h) => (bw ? Math.max(...h.sets.map((s) => s.reps || 0)) : Math.max(...h.sets.map((s) => e1rm(s.weight || 0, s.reps))));
+  const a = Math.max(...hist.slice(0, 3).map(score)), b = Math.max(...hist.slice(3, 6).map(score));
+  const pct = b ? Math.round(((a - b) / b) * 100) : 0;
+  const cls = pct > 0 ? "ok" : pct < 0 ? "warn" : "";
+  return `<p class="small"><span class="tag ${cls}">${pct > 0 ? "+" : ""}${pct}%</span> ${bw ? "best reps" : "est. 1RM"}, last 3 sessions vs the 3 before.</p>`;
+}
+
+/* ---------- Progress overview: consistency, status per exercise, PR board ---------- */
+/** Sessions planned per week by the active program (weekly schedule days, or all days in rotation mode). */
+function plannedPerWeek() {
+  const p = activeProgram(); if (!p) return 0;
+  const sc = p.schedule || defaultSchedule(p);
+  return sc.mode === "weekly" ? sc.week.filter(Boolean).length : p.days.length;
+}
+/** Last 8 weeks (oldest first, only since your first workout): { ws, done, planned, current } */
+function consistencyWeeks() {
+  if (!S.sessions.length) return [];
+  const first = weekStart(parseYmd(S.sessions[S.sessions.length - 1].date)), thisW = weekStart(new Date());
+  const planned = plannedPerWeek(), out = [];
+  for (let k = 7; k >= 0; k--) {
+    const ws = addDays(thisW, -7 * k); if (ws < first) continue;
+    const a = ymd(ws), b = ymd(addDays(ws, 6));
+    const days = new Set(S.sessions.filter((s) => s.date >= a && s.date <= b).map((s) => s.date));  // one per day counts
+    out.push({ ws, done: days.size, planned, current: k === 0 });
+  }
+  return out;
+}
+/** Status of one program exercise: up / deload / stalling / progressing / new. */
+function exerciseStatus(item) {
+  const ex = S.exById[item.exerciseId]; if (!ex) return null;
+  const hist = historyFor(ex.id);
+  if (!hist.length) return { ex, key: "new", label: "Not done yet", cls: "" };
+  const res = suggest(item, ex);
+  if (res.stall) return { ex, key: "deload", label: "Deload due", cls: "warn", note: res.note };
+  if (res.up) return { ex, key: "up", label: `Ready: go up to ${fmtKg(res.weight)} kg`, cls: "ok" };
+  if (res.maxed) return { ex, key: "maxed", label: "Max load: add reps/tempo", cls: "acc" };
+  // Count recent COMPLETE sessions in a row with no gain (same weight, no more reps).
+  const full = hist.filter((h) => !h.missed && h.sets.length >= item.sets);
+  let flat = 0;
+  for (let i = 0; i + 1 < full.length; i++) {
+    if (workingWeight(full[i].sets) === workingWeight(full[i + 1].sets) && workScore(full[i].sets) <= workScore(full[i + 1].sets)) flat++; else break;
+  }
+  if (flat >= 1) return { ex, key: "stalling", label: `Stalling (${flat + 1} of ${S.settings.stallSessions} flat)`, cls: "warn" };
+  return { ex, key: "prog", label: hist.length === 1 ? "Started" : "Progressing", cls: "ok" };
+}
+/** Best result per exercise with the date it happened. */
+function prBoard() {
+  const best = {};
+  // Oldest first, so a tie keeps the date you FIRST hit it.
+  for (const s of S.sessions.slice().reverse()) for (const e of s.exercises || []) for (const st of e.sets || []) {
+    const b = best[e.exerciseId] || (best[e.exerciseId] = { name: e.name, bw: e.equipment === "bodyweight", w: -1, wReps: 0, wDate: "", e: 0, eDate: "", r: 0, rDate: "" });
+    const w = st.weight || 0;
+    if (w > b.w || (w === b.w && st.reps > b.wReps)) { b.w = w; b.wReps = st.reps; b.wDate = s.date; }
+    const est = e1rm(w, st.reps); if (est > b.e) { b.e = est; b.eDate = s.date; }
+    if (st.reps > b.r) { b.r = st.reps; b.rDate = s.date; }
+  }
+  return Object.entries(best).map(([id, b]) => ({ id, ...b })).sort((a, b) => a.name.localeCompare(b.name));
+}
+const shortDay = (ds) => parseYmd(ds).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+function progressOverviewHTML() {
+  if (!S.sessions.length) return `<div class="card"><p class="muted">Log a workout to see your progress overview.</p></div>`;
+  const wk = consistencyWeeks();
+  const past = wk.filter((w) => !w.current), dn = past.reduce((t, w) => t + Math.min(w.done, w.planned), 0), pl = past.reduce((t, w) => t + w.planned, 0);
+  const cons = `<div class="card"><h2>Consistency</h2>
+    ${wk.map((w) => `<div class="bar"><span>${shortDay(ymd(w.ws))}${w.current ? " ·now" : ""}</span><div class="track"><div class="fill ${w.done >= w.planned ? "okfill" : ""}" style="width:${w.planned ? Math.min(100, (w.done / w.planned) * 100) : 0}%"></div></div><span class="n">${w.done}/${w.planned}</span></div>`).join("")}
+    <p class="small muted">${pl ? `Finished weeks: <b>${Math.round((dn / pl) * 100)}%</b> of planned sessions. ` : ""}Weeks of 3 out of 4 still build muscle. Just don't let 2 weeks in a row drop to 1.</p></div>`;
+  const p = activeProgram();
+  const seen = new Set(), items = [];
+  if (p) for (const d of p.days) for (const it of d.items) if (!seen.has(it.exerciseId)) { seen.add(it.exerciseId); items.push({ ...it, day: d.name }); }
+  const order = { deload: 0, stalling: 1, up: 2, maxed: 3, prog: 4, new: 5 };
+  const st = items.map((it) => ({ ...exerciseStatus(it), day: it.day })).filter((x) => x.ex).sort((a, b) => order[a.key] - order[b.key]);
+  const counts = ["up", "prog", "stalling", "deload"].map((k) => st.filter((x) => x.key === k).length);
+  const status = `<div class="card"><h2>Exercise status</h2>
+    <p class="small muted">${counts[0]} ready to go up · ${counts[1]} progressing · ${counts[2]} stalling · ${counts[3]} deload due</p>
+    <ul class="list">${st.filter((x) => x.key !== "new").map((x) => `<li data-act="openExProgress" data-arg="${x.ex.id}"><div class="grow"><div class="title">${esc(x.ex.name)}</div><div class="sub">${esc(x.day)}</div></div><span class="tag ${x.cls}">${esc(x.label)}</span></li>`).join("")}</ul>
+    ${st.some((x) => x.key === "new") ? `<details><summary class="small muted">Not done yet (${st.filter((x) => x.key === "new").length})</summary><p class="small muted">${st.filter((x) => x.key === "new").map((x) => esc(x.ex.name)).join(", ")}</p></details>` : ""}
+    <p class="small muted">Tap an exercise for its chart. "Stalling" = same weight, no extra reps in complete sessions; at ${S.settings.stallSessions} the app suggests a deload. Sessions with skipped sets don't count.</p></div>`;
+  const prs = prBoard();
+  const board = `<div class="card"><h2>🏆 PR board</h2><ul class="list">${prs.map((b) => `<li data-act="openExProgress" data-arg="${b.id}"><div class="grow"><div class="title">${esc(b.name)}</div>
+      <div class="sub">${b.bw ? `Most: <b>${b.r}</b> · ${shortDay(b.rDate)}`
+        : `Heaviest: <b>${fmtKg(b.w)} kg × ${b.wReps}</b> · ${shortDay(b.wDate)}<br>Best est. 1RM: <b>${fmtKg(round2(b.e))} kg</b> · ${shortDay(b.eDate)}`}</div></div></li>`).join("")}</ul></div>`;
+  return cons + status + board;
+}
+
 function drawProgress() {
+  if (S.progView !== "exercise") return;
   const ex = S.exById[S.progressEx] || { equipment: "dbPair" };
   const hist = historyFor(S.progressEx).slice().reverse();
   const x = (h) => parseYmd(h.date).getTime();
@@ -1959,6 +2056,7 @@ function bodyHTML() {
       <button class="btn btn-sm" data-act="addMetric" data-arg="${m.id}">Edit</button>
       <button class="btn btn-sm btn-ghost" data-act="delMetric" data-arg="${m.id}" aria-label="Delete">✕</button></li>`).join("");
   return `<button class="btn btn-primary btn-block" data-act="addMetric">+ Log weight / waist</button>
+    ${goalCardHTML(lastMA, waist)}${paceWarningHTML(w)}
     <div class="card"><div class="grid3">
       <div class="stat"><div class="big">${lastMA != null ? fmtKg(lastMA) : "—"}</div><div class="muted">7-day avg kg</div></div>
       <div class="stat"><div class="big">${trend != null ? (trend > 0 ? "+" : "") + fmtKg(trend) : "—"}</div><div class="muted">vs last week</div></div>
@@ -1972,6 +2070,93 @@ function bodyHTML() {
       : `<p class="muted">Log your weight to get a daily protein target.</p>`}</div>
     <div class="card"><h2>Entries</h2>${rows ? `<ul class="list">${rows}</ul>` : `<p class="muted">Nothing logged yet.</p>`}</div>`;
 }
+/* ---------- Body goal (v3.2) ----------
+   Stored in meta "bodyGoal". Waist is the main target (best belly-fat signal);
+   weight is optional. The start values are frozen when you save the goal so
+   progress is measured from where you began. */
+const latestWaist = () => { const w = S.metrics.filter((m) => m.waistCm); return w.length ? w[w.length - 1] : null; };
+const avgWeightNow = () => { const w = S.metrics.filter((m) => m.weightKg); return w.length ? movingAvg(w).pop().y : null; };
+/** Change per week over (up to) the last 28 days: [{x,y}] points -> units/week, or null. */
+function ratePerWeek(points) {
+  if (points.length < 2) return null;
+  const last = points[points.length - 1], recent = points.filter((p) => p.x >= last.x - 28 * DAY_MS);
+  const first = recent.length >= 2 ? recent[0] : points[points.length - 2];
+  const weeks = (last.x - first.x) / (7 * DAY_MS);
+  return weeks >= 0.5 ? (last.y - first.y) / weeks : null;
+}
+function goalRow(label, unit, start, now, target, rate, byDate, maxSafeRate) {
+  if (target == null) return "";
+  const r1 = (x) => (x == null ? x : Math.round(x * 10) / 10);
+  start = r1(start); now = r1(now);
+  if (now == null) return `<p class="small muted">${label}: target ${fmtKg(target)} ${unit}. Log it to track.</p>`;
+  const span = start - target, pct = span ? Math.max(0, Math.min(100, ((start - now) / span) * 100)) : 100;
+  const left = round2(now - target), dir = Math.sign(span) || 1;
+  const reached = (now - target) * dir <= 0;
+  let pace = "";
+  if (reached) pace = `<span class="tag ok">Goal reached 🎉</span>`;
+  else if (rate != null && rate * dir < 0) {
+    const weeks = Math.abs(left / rate), eta = addDays(new Date(), Math.round(weeks * 7));
+    pace = `At ${fmtKg(round2(Math.abs(rate)))} ${unit}/week → about <b>${eta.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}</b>`;
+    if (maxSafeRate && Math.abs(rate) > maxSafeRate) pace += ` <span class="tag warn">faster than safe</span>`;
+    else if (byDate) pace += eta <= parseYmd(byDate) ? ` <span class="tag ok">on track</span>` : ` <span class="tag warn">behind</span>`;
+  } else if (rate != null) pace = `<span class="tag warn">Moving the wrong way lately</span>`;
+  else pace = `<span class="muted">Need 2+ entries a week apart for a trend.</span>`;
+  let need = "";
+  if (byDate && !reached) { const wks = (parseYmd(byDate) - new Date()) / (7 * DAY_MS); if (wks > 0) need = ` · needs ${fmtKg(round2(Math.abs(left) / wks))} ${unit}/week to hit ${shortDay(byDate)}`; }
+  return `<div style="margin:10px 0"><div class="row"><b class="grow">${label}</b><span class="small">${fmtKg(now)} → ${fmtKg(target)} ${unit}</span></div>
+    <div class="track"><div class="fill ${reached ? "okfill" : ""}" style="width:${pct}%"></div></div>
+    <div class="small">${Math.round(pct)}% of the way · ${reached ? "done" : `${fmtKg(Math.abs(left))} ${unit} to go`}${need}</div><div class="small">${pace}</div></div>`;
+}
+function goalCardHTML(lastMA, waistEntries) {
+  const g = S.bodyGoal;
+  if (!g) return `<div class="card"><h2>Goal</h2><p class="muted small">Set a waist target (and optionally a weight target and date) to see progress and whether you're on pace.</p>
+    <button class="btn btn-block" data-act="editGoal">Set goal</button></div>`;
+  const wPts = movingAvg(S.metrics.filter((m) => m.weightKg));
+  const cPts = waistEntries.map((m) => ({ x: parseYmd(m.date).getTime(), y: m.waistCm }));
+  const lw = latestWaist();
+  return `<div class="card"><div class="row"><h2 class="grow">Goal</h2><button class="btn btn-sm btn-ghost" data-act="editGoal">Edit</button></div>
+    ${goalRow("Waist", "cm", g.start.waistCm ?? (lw && lw.waistCm), lw ? lw.waistCm : null, g.waistCm, ratePerWeek(cPts), g.byDate)}
+    ${goalRow("Weight (7-day avg)", "kg", g.start.weightKg ?? lastMA, lastMA, g.weightKg, ratePerWeek(wPts), g.byDate, lastMA ? lastMA * 0.01 : null)}
+    <p class="small muted">Started ${shortDay(g.start.date)}${g.byDate ? ` · target date ${fmtDay(g.byDate)}` : ""}. Waist matters more than weight: lifting can add muscle while fat drops.</p></div>`;
+}
+/** Warn if the 7-day average is dropping faster than ~1% of bodyweight a week (muscle-loss risk). */
+function paceWarningHTML(wEntries) {
+  const pts = movingAvg(wEntries); if (pts.length < 2) return "";
+  const r = ratePerWeek(pts), now = pts[pts.length - 1].y;
+  if (r == null || r >= 0 || -r <= now * 0.01) return "";
+  return `<div class="card" style="border:1px solid var(--warn)"><p class="small warn"><b>Losing fast:</b> about ${fmtKg(round2(-r))} kg/week (over 1% of your weight). That risks losing muscle. Eat a bit more, keep protein at target, and keep lifting heavy. A first week of fast loss is often just water. Watch the trend.</p></div>`;
+}
+ACT.editGoal = () => {
+  const g = S.bodyGoal || {}, lw = latestWaist(), aw = avgWeightNow();
+  openSheet(`<h2>Body goal</h2>
+    <p class="muted small">Now: ${lw ? `waist ${fmtKg(lw.waistCm)} cm` : "no waist logged"} · ${aw != null ? `weight ${fmtKg(aw)} kg (7-day avg)` : "no weight logged"}</p>
+    <div class="grid2">
+      <label class="f"><span>Target waist (cm)</span><input type="number" id="g-waist" step="0.5" min="40" max="200" inputmode="decimal" value="${g.waistCm ?? ""}"></label>
+      <label class="f"><span>Target weight (kg, optional)</span><input type="number" id="g-w" step="0.1" min="30" max="300" inputmode="decimal" value="${g.weightKg ?? ""}"></label></div>
+    <label class="f"><span>Target date (optional)</span><input type="date" id="g-date" min="${today()}" value="${g.byDate || ""}"></label>
+    <p class="muted small">Realistic fat loss while building muscle: about 0.25–0.5 kg a week, and waist around 0.5–1 cm a month. ${aw ? `For you, the 1%/week safety line is ${fmtKg(round2(aw * 0.01))} kg/week.` : ""}</p>
+    ${S.bodyGoal ? `<label class="chk"><input type="checkbox" id="g-restart"> Restart progress from today's numbers</label>
+    <button class="btn btn-block btn-ghost" data-act="clearGoal">Remove goal</button>` : ""}
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="saveGoal">Save</button></div>`);
+};
+ACT.saveGoal = async () => {
+  const waist = parseFloat($("#g-waist").value), w = parseFloat($("#g-w").value), date = $("#g-date").value || null;
+  if (!(waist > 0) && !(w > 0)) { toast("Enter a waist or weight target"); return; }
+  const lw = latestWaist(), aw = avgWeightNow();
+  const restart = !S.bodyGoal || ($("#g-restart") && $("#g-restart").checked);
+  const start = restart ? { date: today(), waistCm: lw ? lw.waistCm : null, weightKg: aw } : { ...S.bodyGoal.start };
+  // Fill a start value that was missing when the goal was first set.
+  if (start.waistCm == null && lw) start.waistCm = lw.waistCm;
+  if (start.weightKg == null && aw != null) start.weightKg = aw;
+  const goal = { waistCm: waist > 0 ? round2(waist) : null, weightKg: w > 0 ? round2(w) : null, byDate: date, start };
+  await db.setMeta("bodyGoal", goal); closeSheet(); await loadState(); renderHistory(); toast("Goal saved");
+};
+ACT.clearGoal = async () => {
+  closeSheet();
+  if (!(await confirmDialog({ title: "Remove goal?", text: "Your weigh-ins stay. Only the target is removed." }))) return;
+  await db.delMeta("bodyGoal"); await loadState(); renderHistory();
+};
+
 function drawBody() {
   const w = S.metrics.filter((m) => m.weightKg);
   lineChart($("#chart-weight"), [

@@ -307,3 +307,26 @@ For anything that must actually ping you (water through the day, bedtime cutoff)
 - [ ] Next time on that exercise, the suggestion keeps the same weight (no jump up)
 - [ ] Set the Water target to 2.8, tap + until done. It lands on 2.8 exactly
 - [ ] Home → tap a habit's value → type a number → Save
+
+---
+
+# v3.2.0: body goal + Progress overview (schema v4, no data change)
+
+## What's new
+- **History → Body → Goal**
+  - **Setting it:** tap **Set goal** and enter a target waist, plus an optional target weight and target date. Your current numbers are saved as the starting point.
+  - **What it shows:** % of the way, how much is left, your recent pace per week, the date you'll reach the goal at that pace, and "on track / behind" if you set a date.
+  - **Losing too fast:** a warning appears if your 7-day average drops more than 1% of your bodyweight in a week, because that risks losing muscle. The weight goal also shows "faster than safe".
+  - **Changing it:** Edit → "Restart progress from today's numbers", or Remove goal. The goal is included in your JSON backup.
+- **History → Progress → Overview**
+  - **Consistency:** sessions done vs planned for the last 8 weeks.
+  - **Exercise status:** each exercise shows Ready to go up / Progressing / Stalling (x of 3 flat) / Deload due. Tap one to see its chart.
+  - **PR board:** heaviest set and best estimated 1RM per exercise, with the date you first hit it.
+- **History → Progress → One exercise:** the chart now has a trend line showing est. 1RM over the last 3 sessions vs the 3 before.
+
+## v3.2 test checklist
+- [ ] Body → Set goal (e.g. waist 90, weight 74, a date) → the Goal card shows progress
+- [ ] Edit goal → Remove goal → in-app confirm
+- [ ] Progress → Overview shows Consistency, Exercise status and PR board
+- [ ] Tap an exercise in status → it opens its chart
+- [ ] Export a backup after setting a goal (the goal is in the file)
