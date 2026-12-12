@@ -282,3 +282,28 @@ For anything that must actually ping you (water through the day, bedtime cutoff)
 - [ ] Set a reminder time a minute from now, leave the app, come back. The banner appears.
 - [ ] Settings → Export. The file includes your habits.
 - [ ] Airplane mode: the Habits tab still works.
+
+---
+
+# v3.1.0: fixes from your testing (schema v4, no data change)
+
+## What changed
+- **History → Body:** every entry now has an **Edit** button. Fix the weight or waist, or clear a box to remove that value. You no longer have to delete and re-enter.
+- **Skipped work is saved.**
+  - Exercises you skip, or never reach before tapping Finish, are saved and shown as **skipped** in the finish summary, History and the CSV.
+  - If you log fewer sets than planned (e.g. 3 of 4), it shows "3/4 sets · 1 skipped".
+- **How skipped work affects suggestions:**
+  - A skipped set counts as *not* hitting the target, so the weight never goes up after an incomplete session.
+  - Skipped exercises and incomplete sessions are left out of stall detection. Running out of time isn't the same as failing to progress, so it won't push you into a deload.
+- **Habits:**
+  - **The + button stops exactly at your target.** For example, 130 g + 10 with a 135 g target gives 135. Taps after that add normally.
+  - **Typing an exact amount:** tap the value (e.g. "2.5 / 2.8 L ✎") or the **Type** button. This works on Home too.
+  - **Changing the + step:** Habits → tap the habit name → Edit → "Each + tap adds".
+
+## v3.1 test checklist
+- [ ] History → Body → Edit an entry, change the weight, Save
+- [ ] Start a workout, log 3 of 4 sets on exercise 1, skip exercise 2, Finish. The summary shows "3/4 sets · 1 skipped" and "skipped"
+- [ ] History → open that workout. The skipped labels are there
+- [ ] Next time on that exercise, the suggestion keeps the same weight (no jump up)
+- [ ] Set the Water target to 2.8, tap + until done. It lands on 2.8 exactly
+- [ ] Home → tap a habit's value → type a number → Save

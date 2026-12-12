@@ -27,7 +27,7 @@
    --------------------------------------------------------------------- */
 
 // Shown in Settings > About. Keep in step with VERSION in sw.js.
-const APP_VERSION = "3.0.0";
+const APP_VERSION = "3.1.0";
 
 // DATA SCHEMA VERSION = IndexedDB version number.
 // Rule: when a future phase changes how data is stored, bump this by 1 and
@@ -590,7 +590,8 @@ function equipSummary(eq = S.equipment) {
 function historyFor(exId) {
   const out = [];
   for (const s of S.sessions) for (const e of s.exercises || []) {
-    if (e.exerciseId === exId && e.sets && e.sets.length) out.push({ date: s.date, sets: e.sets });
+    // Skipped exercises (no sets) are left out entirely: they don't count as a stall.
+    if (e.exerciseId === exId && e.sets && e.sets.length) out.push({ date: s.date, sets: e.sets, missed: e.missedSets || 0 });
   }
   return out;
 }
@@ -627,10 +628,14 @@ function suggest(item, ex) {
     const minReps = Math.min(...work.map((s) => s.reps || 0));
     res = { weight: bw ? null : w, reps: Math.min(item.repMax, minReps + 1), note: `Same weight. Beat last time: add 1 rep to your weakest set.` };
   }
-  // Stall check: last N sessions at the same weight with no more total reps.
+  // Stall check: last N COMPLETE sessions at the same weight with no more total reps.
+  // A session where you skipped sets isn't a stall (you didn't fail, you ran out
+  // of time), so it's ignored here. It still never moves the weight up, because
+  // "all target sets at the top of the range" (allTop above) needs every set.
   const n = S.settings.stallSessions;
-  if (hist.length >= n) {
-    const recent = hist.slice(0, n);
+  const full = hist.filter((h) => !h.missed && h.sets.length >= item.sets);
+  if (full.length >= n && full[0] === hist[0]) {
+    const recent = full.slice(0, n);
     const sameW = recent.every((h) => workingWeight(h.sets) === w);
     if (sameW && workScore(recent[0].sets) <= workScore(recent[n - 1].sets)) {
       res.stall = true;
@@ -1335,9 +1340,13 @@ ACT.finishWorkout = async () => {
     id: s.id, date: s.date, startedAt: s.startedAt, endedAt,
     durationMin: Math.round((new Date(endedAt) - new Date(s.startedAt)) / 60000),
     programId: s.programId, dayId: s.dayId, dayName: s.dayName, busy: s.busy,
-    exercises: done.map((e) => ({ exerciseId: e.exerciseId, name: e.name, muscle: e.muscle, equipment: e.equipment,
+    // Every planned exercise is saved. Not done at all -> skipped:true, sets:[].
+    // Fewer sets than planned -> missedSets = how many weren't logged.
+    exercises: s.exercises.map((e) => ({ exerciseId: e.exerciseId, name: e.name, muscle: e.muscle, equipment: e.equipment,
       target: { sets: e.sets, repMin: e.repMin, repMax: e.repMax },
-      sets: e.logged.map(({ weight, reps, rpe, pr }) => ({ weight, reps, rpe, pr: pr || [] })) })),
+      sets: e.logged.map(({ weight, reps, rpe, pr }) => ({ weight, reps, rpe, pr: pr || [] })),
+      ...(e.logged.length ? {} : { skipped: true }),
+      ...(e.logged.length && e.logged.length < e.sets ? { missedSets: e.sets - e.logged.length } : {}) })),
   };
   rec.prs = rec.exercises.flatMap((e) => e.sets.flatMap((st) => (st.pr || []).map((p) => `${e.name}: ${p}`)));
   await db.put("sessions", rec);
@@ -1358,6 +1367,12 @@ function sessionVolume(rec) {
   return { sets, kg: Math.round(kg) };
 }
 
+/** "3/4 sets · 1 skipped" style note for one saved exercise. */
+function skipNote(e) {
+  if (e.skipped) return `<span class="tag warn">skipped</span>`;
+  if (e.missedSets) return `<span class="tag warn">${e.sets.length}/${e.sets.length + e.missedSets} sets · ${e.missedSets} skipped</span>`;
+  return "";
+}
 function showSummary(rec) {
   const v = sessionVolume(rec);
   openSheet(`<h2>Workout saved ✓</h2>
@@ -1367,8 +1382,9 @@ function showSummary(rec) {
       <div class="stat"><div class="big">${v.kg}</div><div class="muted">kg lifted</div></div>
     </div>
     ${rec.prs.length ? `<h3>🏆 Personal records</h3><ul>${rec.prs.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : `<p class="muted">No PRs this time. Consistency is what builds muscle.</p>`}
-    <h3>Logged</h3><ul class="list">${rec.exercises.map((e) => `<li><div class="grow"><div class="title">${esc(e.name)}</div>
+    <h3>Logged</h3><ul class="list">${rec.exercises.map((e) => `<li><div class="grow"><div class="title">${esc(e.name)} ${skipNote(e)}</div>
       <div class="sub">${e.sets.map((st) => (st.weight != null ? fmtKg(st.weight) + "×" : "") + st.reps).join(", ")}</div></div></li>`).join("")}</ul>
+    ${rec.exercises.some((e) => e.skipped || e.missedSets) ? `<p class="muted small">Skipped work is saved so your history is honest. It never raises the suggested weight, and it doesn't count as a stall.</p>` : ""}
     <p class="muted small">${esc(planToday().nextText || "")}</p>
     <div class="sheet-actions"><span></span><button class="btn btn-primary" data-act="closeSheet">Done</button></div>`);
 }
@@ -1570,12 +1586,12 @@ function habitRowHTML(h, date, compact) {
   const pct = Math.min(100, (v / t) * 100);
   return `<li class="habit ${done ? "hdone" : ""}">
     <div class="grow"><div class="row"><div class="grow title" data-act="hDetail" data-arg="${h.id}">${esc(h.name)}</div>
-      <div class="hval">${fmtKg(v)} / ${fmtKg(t)} ${esc(h.unit || "")}</div></div>
+      <button class="hval" data-act="hSet" data-arg="${h.id}" aria-label="Type an exact amount">${fmtKg(v)} / ${fmtKg(t)} ${esc(h.unit || "")} ✎</button></div>
       <div class="track"><div class="fill ${done ? "okfill" : ""}" style="width:${pct}%"></div></div>
       <div class="sub">${streak}${wk}${h.autoKey === "protein" ? '<span class="tag">target from your weight</span>' : ""}</div></div>
     <div class="hbtns"><button class="btn btn-sm" data-act="hStep" data-arg="${h.id}|-1">−</button>
       <button class="btn btn-sm btn-primary" data-act="hStep" data-arg="${h.id}|1">+${fmtKg(h.step || 1)}</button>
-      ${compact ? "" : `<button class="btn btn-sm btn-ghost" data-act="hSet" data-arg="${h.id}">Set</button>`}</div></li>`;
+      ${compact ? "" : `<button class="btn btn-sm btn-ghost" data-act="hSet" data-arg="${h.id}">Type</button>`}</div></li>`;
 }
 
 /* ---------- Habits tab ---------- */
@@ -1615,12 +1631,18 @@ ACT.hToggle = async (d, el) => {
 ACT.hStep = async (d, el) => {
   const [id, dir] = d.arg.split("|"); const h = habitById(id), date = habitDateFor(el);
   const was = isDone(h, date);
-  await setHabit(h, date, logVal(h, date) + (+dir) * (h.step || 1));
+  const v = logVal(h, date), t = habitTarget(h), step = (h.step || 1) * (+dir);
+  // If one more tap would jump past the target, land exactly on it instead
+  // (e.g. 130 g + 10 with a 135 g target -> 135). Taps after that add normally.
+  let next = v + step;
+  if (step > 0 && v < t - 1e-9 && next > t + 1e-9) next = t;
+  await setHabit(h, date, next);
   if (!was && isDone(h, date)) { toast(`✓ ${h.name} target hit`); if (navigator.vibrate) navigator.vibrate(30); }
   rerenderHabitsEverywhere();
 };
-ACT.hSet = (d) => {
-  const h = habitById(d.arg), date = S.habitDate || today();
+ACT.hSet = (d, el) => {
+  const h = habitById(d.arg), date = habitDateFor(el);
+  S.hSetDate = date;
   openSheet(`<h2>${esc(h.name)}</h2><p class="muted small">${date === today() ? "Today" : fmtDay(date)} · target ${fmtKg(habitTarget(h))} ${esc(h.unit || "")}</p>
     <label class="f"><span>Amount (${esc(h.unit || "")})</span><input type="number" id="hs-v" step="any" min="0" value="${logVal(h, date) || ""}" inputmode="decimal"></label>
     <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="hSetSave" data-arg="${h.id}">Save</button></div>`);
@@ -1628,7 +1650,7 @@ ACT.hSet = (d) => {
 };
 ACT.hSetSave = async (d) => {
   const h = habitById(d.arg); const v = parseFloat($("#hs-v").value) || 0;
-  await setHabit(h, S.habitDate || today(), v); closeSheet(); rerenderHabitsEverywhere();
+  await setHabit(h, S.hSetDate || today(), v); closeSheet(); rerenderHabitsEverywhere();
 };
 
 /* Detail sheet: streaks, weekly %, monthly heatmap. */
@@ -1686,7 +1708,7 @@ ACT.hEdit = (d) => {
     <div id="he-num" ${h.type === "number" ? "" : "hidden"}><div class="grid3">
       <label class="f"><span>Daily target</span><input type="number" id="he-target" step="any" min="0" value="${h.target ?? ""}" inputmode="decimal" ${h.autoKey === "protein" ? "disabled" : ""}></label>
       <label class="f"><span>Unit</span><input type="text" id="he-unit" value="${esc(h.unit || "")}" maxlength="10" placeholder="L, g, h…"></label>
-      <label class="f"><span>+ button adds</span><input type="number" id="he-step" step="any" min="0" value="${h.step ?? 1}" inputmode="decimal"></label></div>
+      <label class="f"><span>Each + tap adds</span><input type="number" id="he-step" step="any" min="0" value="${h.step ?? 1}" inputmode="decimal"></label></div>
       ${h.autoKey === "protein" ? `<p class="muted small">Target is set automatically from your weight (1.6 g/kg).</p>` : ""}</div>
     <label class="f"><span>How often</span><select id="he-freq" onchange="document.getElementById('he-days').hidden=this.value!=='days';document.getElementById('he-times-w').hidden=this.value!=='weekly'">
       <option value="daily" ${f.kind === "daily" ? "selected" : ""}>Every day</option>
@@ -1802,7 +1824,7 @@ ACT.calDay = (d) => { S.calSel = S.calSel === d.arg ? null : d.arg; renderHistor
 ACT.viewSession = (d) => {
   const s = S.sessions.find((x) => x.id === d.arg); if (!s) return;
   openSheet(`<h2>${esc(s.dayName)}</h2><p class="muted small">${fmtDay(s.date)} · ${s.durationMin ?? "?"} min${s.busy ? " · Busy Day" : ""}</p>
-    ${s.exercises.map((e, ei) => `<h3>${esc(e.name)}</h3><ul class="list">${e.sets.map((st, si) => `<li><div class="grow">Set ${si + 1}: <b>${st.weight != null ? fmtKg(st.weight) + " kg × " : ""}${st.reps}</b>${st.rpe ? ` · RPE ${st.rpe}` : ""}</div>
+    ${s.exercises.map((e, ei) => `<h3>${esc(e.name)} ${skipNote(e)}</h3><ul class="list">${e.sets.map((st, si) => `<li><div class="grow">Set ${si + 1}: <b>${st.weight != null ? fmtKg(st.weight) + " kg × " : ""}${st.reps}</b>${st.rpe ? ` · RPE ${st.rpe}` : ""}</div>
       <button class="btn btn-sm btn-ghost" data-act="editPastSet" data-arg="${s.id}|${ei}|${si}">Edit</button></li>`).join("")}</ul>`).join("")}
     ${s.prs && s.prs.length ? `<h3>🏆 PRs</h3><ul>${s.prs.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
     <button class="btn btn-block btn-ghost" data-act="delSession" data-arg="${s.id}">Delete this workout</button>
@@ -1837,8 +1859,8 @@ ACT.delPastSet = async (d) => {
   closeSheet();
   if (!(await confirmDialog({ title: "Delete set?", text: "This set will be removed from the finished workout." }))) return;
   const s = S.sessions.find((x) => x.id === sid); s.exercises[+ei].sets.splice(+si, 1);
-  s.exercises = s.exercises.filter((e) => e.sets.length);
-  if (!s.exercises.length) { await db.del("sessions", sid); await loadState(); renderHistory(); toast("Workout had no sets left, so it was deleted"); return; }
+  s.exercises = s.exercises.filter((e) => e.sets.length || e.skipped);
+  if (!s.exercises.some((e) => e.sets.length)) { await db.del("sessions", sid); await loadState(); renderHistory(); toast("Workout had no sets left, so it was deleted"); return; }
   await savePastSession(s); renderHistory(); ACT.viewSession({ arg: sid });
 };
 
@@ -1850,7 +1872,7 @@ ACT.delSession = async (d) => {
 
 /* ---------- Progress per exercise ---------- */
 function progressHTML() {
-  const done = [...new Set(S.sessions.flatMap((s) => s.exercises.map((e) => e.exerciseId)))];
+  const done = [...new Set(S.sessions.flatMap((s) => s.exercises.filter((e) => e.sets.length).map((e) => e.exerciseId)))];
   if (!done.length) return `<div class="card"><p class="muted">Log a workout to see progress charts.</p></div>`;
   if (!S.progressEx || !done.includes(S.progressEx)) S.progressEx = done[0];
   const opts = done.map((id) => `<option value="${id}" ${id === S.progressEx ? "selected" : ""}>${esc((S.exById[id] || {}).name || historyName(id))}</option>`).join("");
@@ -1934,7 +1956,8 @@ function bodyHTML() {
   const trend = lastMA != null && weekAgo ? round2(lastMA - weekAgo.y) : null;
   const rows = S.metrics.slice().reverse().slice(0, 15).map((m) => `<li><div class="grow"><div class="title">${fmtDay(m.date)}</div>
       <div class="sub">${m.weightKg ? fmtKg(m.weightKg) + " kg" : ""}${m.weightKg && m.waistCm ? " · " : ""}${m.waistCm ? fmtKg(m.waistCm) + " cm waist" : ""}</div></div>
-      <button class="btn btn-sm btn-ghost" data-act="delMetric" data-arg="${m.id}">✕</button></li>`).join("");
+      <button class="btn btn-sm" data-act="addMetric" data-arg="${m.id}">Edit</button>
+      <button class="btn btn-sm btn-ghost" data-act="delMetric" data-arg="${m.id}" aria-label="Delete">✕</button></li>`).join("");
   return `<button class="btn btn-primary btn-block" data-act="addMetric">+ Log weight / waist</button>
     <div class="card"><div class="grid3">
       <div class="stat"><div class="big">${lastMA != null ? fmtKg(lastMA) : "—"}</div><div class="muted">7-day avg kg</div></div>
@@ -1945,7 +1968,7 @@ function bodyHTML() {
       <h3>Waist</h3><canvas class="chart" id="chart-waist"></canvas>
       <p class="muted small">Waist is your best belly-fat signal: measure at the navel, same time of day, once a week.</p></div>
     <div class="card"><h2>Protein target</h2>${proteinTarget() ? `<div class="big">${proteinTarget().grams} g / day</div>
-      <p class="muted small">1.6 g × ${fmtKg(proteinTarget().kg)} kg (your 7-day average). Updates as your weight changes. The Phase 3 protein habit will use this number.</p>`
+      <p class="muted small">1.6 g × ${fmtKg(proteinTarget().kg)} kg (your 7-day average). Updates as your weight changes. The Protein habit uses this number.</p>`
       : `<p class="muted">Log your weight to get a daily protein target.</p>`}</div>
     <div class="card"><h2>Entries</h2>${rows ? `<ul class="list">${rows}</ul>` : `<p class="muted">Nothing logged yet.</p>`}</div>`;
 }
@@ -1956,27 +1979,42 @@ function drawBody() {
     { color: "#ff7a1a", points: movingAvg(w) }]);
   lineChart($("#chart-waist"), [{ color: "#30a46c", points: S.metrics.filter((m) => m.waistCm).map((m) => ({ x: parseYmd(m.date).getTime(), y: m.waistCm })) }]);
 }
-ACT.addMetric = () => {
-  const lastW = S.metrics.filter((m) => m.weightKg).pop();
-  openSheet(`<h2>Log body metrics</h2>
-    <label class="f"><span>Date</span><input type="date" id="bm-date" value="${today()}" max="${today()}"></label>
+/* Add a new entry (no arg) or edit an existing one (arg = entry id). */
+ACT.addMetric = (d = {}) => {
+  const m = d.arg ? S.metrics.find((x) => x.id === d.arg) : null;
+  const lastW = S.metrics.filter((x) => x.weightKg).pop();
+  openSheet(`<h2>${m ? "Edit entry" : "Log body metrics"}</h2>
+    <label class="f"><span>Date</span><input type="date" id="bm-date" value="${m ? m.date : today()}" max="${today()}"></label>
     <div class="grid2">
-      <label class="f"><span>Weight (kg)</span><input type="number" id="bm-w" step="0.1" min="20" max="300" inputmode="decimal" placeholder="${lastW ? fmtKg(lastW.weightKg) : "e.g. 80.5"}"></label>
-      <label class="f"><span>Waist (cm, optional)</span><input type="number" id="bm-waist" step="0.5" min="40" max="200" inputmode="decimal"></label>
+      <label class="f"><span>Weight (kg)</span><input type="number" id="bm-w" step="0.1" min="20" max="300" inputmode="decimal" value="${m && m.weightKg ? m.weightKg : ""}" placeholder="${lastW ? fmtKg(lastW.weightKg) : "e.g. 80.5"}"></label>
+      <label class="f"><span>Waist (cm, optional)</span><input type="number" id="bm-waist" step="0.5" min="40" max="200" inputmode="decimal" value="${m && m.waistCm ? m.waistCm : ""}"></label>
     </div>
-    <p class="muted small">Weigh in the morning, after the toilet, before food. Same conditions every time.</p>
-    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="saveMetric">Save</button></div>`);
+    <p class="muted small">${m ? "Clear a box to remove that value." : "Weigh in the morning, after the toilet, before food. Same conditions every time."}</p>
+    <div class="sheet-actions"><button class="btn" data-act="closeSheet">Cancel</button><button class="btn btn-primary" data-act="saveMetric" data-arg="${m ? m.id : ""}">Save</button></div>`);
 };
-ACT.saveMetric = async () => {
+ACT.saveMetric = async (d = {}) => {
   const date = $("#bm-date").value || today();
   const w = parseFloat($("#bm-w").value), waist = parseFloat($("#bm-waist").value);
   if (!(w > 0) && !(waist > 0)) { toast("Enter a weight or waist"); return; }
-  // One entry per day: update the day's entry if it exists.
-  const existing = S.metrics.find((m) => m.date === date);
-  const rec = existing ? { ...existing } : { id: newId(), date };
-  if (w > 0) rec.weightKg = round2(w);
-  if (waist > 0) rec.waistCm = round2(waist);
-  await db.put("bodyMetrics", rec); closeSheet(); await loadState(); renderHistory(); toast("Saved");
+  const editing = d.arg ? S.metrics.find((x) => x.id === d.arg) : null;
+  if (editing) {
+    // Edit: the boxes are the truth (an empty box removes that value).
+    // If the date changed onto a day that already has an entry, merge into it.
+    const other = S.metrics.find((x) => x.date === date && x.id !== editing.id);
+    const rec = other ? { ...other } : { id: editing.id, date };
+    if (w > 0) rec.weightKg = round2(w); else if (!other) delete rec.weightKg;
+    if (waist > 0) rec.waistCm = round2(waist); else if (!other) delete rec.waistCm;
+    if (other) await db.del("bodyMetrics", editing.id);
+    await db.put("bodyMetrics", rec);
+  } else {
+    // New: one entry per day, so update that day's entry if it exists.
+    const existing = S.metrics.find((x) => x.date === date);
+    const rec = existing ? { ...existing } : { id: newId(), date };
+    if (w > 0) rec.weightKg = round2(w);
+    if (waist > 0) rec.waistCm = round2(waist);
+    await db.put("bodyMetrics", rec);
+  }
+  closeSheet(); await loadState(); renderHistory(); toast("Saved");
 };
 ACT.delMetric = async (d) => {
   if (!(await confirmDialog({ title: "Delete entry?", text: "This weigh-in will be removed." }))) return;
@@ -2090,7 +2128,8 @@ async function exportCSV() {
     const rows = [["date", "day", "busy", "exercise", "muscle", "set", "weight_kg", "reps", "rpe"]];
     for (const s of sessions.sort((a, b) => (a.date > b.date ? 1 : -1)))
       for (const ex of s.exercises || [])
-        (ex.sets || []).forEach((set, i) => rows.push([s.date, s.dayName, s.busy ? "yes" : "", ex.name, ex.muscle, i + 1, set.weight, set.reps, set.rpe]));
+        if (ex.skipped) rows.push([s.date, s.dayName, s.busy ? "yes" : "", ex.name, ex.muscle, "skipped", "", "", ""]);
+        else (ex.sets || []).forEach((set, i) => rows.push([s.date, s.dayName, s.busy ? "yes" : "", ex.name, ex.muscle, i + 1, set.weight, set.reps, set.rpe]));
     downloadBlob(new Blob([toCSV(rows)], { type: "text/csv" }), `wolffit-workouts-${today()}.csv`);
   }
   if (metrics.length) {
