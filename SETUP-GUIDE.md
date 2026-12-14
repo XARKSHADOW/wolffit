@@ -359,3 +359,29 @@ For anything that must actually ping you (water through the day, bedtime cutoff)
 - [ ] Settings → Import → pick that .txt from Drive/Downloads → the preview appears (don't confirm unless you mean to restore)
 - [ ] Progress → Overview: any lift you log at 10 kg per dumbbell shows "At max load", not "Deload due"
 - [ ] Airplane-mode check one more time (the app opens and works)
+
+---
+
+# v4.1.0: barbell first, convert the bar once (data schema v5)
+
+## What changed
+- **Every day now opens with a barbell lift:**
+  - Upper A: **Barbell floor press** (was dumbbell floor press)
+  - Lower A: **Barbell front squat** (was goblet squat)
+  - Upper B: **Barbell bent-over row** (was dumbbell bent-over row)
+  - Lower B: Barbell RDL (unchanged)
+- **The rest of each day stays in the same order on dumbbells**, so you build the bar once, then take it apart once.
+- **Why the barbell:** it goes up in 1 kg steps (pairs jump 2–3 kg), so progress is smoother. Its max is about 20.5 kg, roughly the same as both dumbbells together.
+- **Hints in the active workout:**
+  - the first exercise says "build the bar now"
+  - the first dumbbell exercise says "take the bar apart now"
+- **Busy Day Mode** starts with the barbell lift, then 2 dumbbell lifts. A barbell-only Busy Day would be just one exercise, so I kept it at 3.
+- **What's kept:** your weekly schedule, history, sets/reps edits and custom programs. Only the 3 starter exercises are swapped, and only where you hadn't already changed them yourself.
+- **Old history:** workouts logged under the dumbbell versions stay in History under their old names. The barbell versions start fresh: "First time: pick a weight…".
+
+## v4.1 test checklist
+- [ ] Update to 4.1.0 (Settings → About)
+- [ ] Workout → Program: each day starts with a barbell exercise and your schedule is unchanged
+- [ ] Start a workout. Exercise 1 shows "Barbell first: build the bar now", and exercise 2 shows "Switch now: take the bar apart into dumbbells"
+- [ ] Busy Day Mode starts with the barbell lift
+- [ ] History still shows your earlier workouts

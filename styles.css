@@ -281,3 +281,6 @@ details summary { min-height: 44px; display: flex; align-items: center; cursor: 
 .wdot.plan { box-shadow: inset 0 0 0 2px var(--accent); color: var(--text); }
 .wdot.on { background: var(--ok); color: #111; font-weight: 700; }
 .wdot.today { outline: 2px solid var(--text); outline-offset: 2px; }
+
+/* v4.1: equipment switch hint in the active workout */
+.hint { background: #ff7a1a1a; border-left: 3px solid var(--accent); padding: 8px 10px; border-radius: 8px; margin: 6px 0; font-size: .9rem; }

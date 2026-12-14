@@ -27,13 +27,13 @@
    --------------------------------------------------------------------- */
 
 // Shown in Settings > About. Keep in step with VERSION in sw.js.
-const APP_VERSION = "4.0.0";
+const APP_VERSION = "4.1.0";
 
 // DATA SCHEMA VERSION = IndexedDB version number.
 // Rule: when a future phase changes how data is stored, bump this by 1 and
 // add a matching entry in MIGRATIONS (and EXPORT_MIGRATIONS for old backup
 // files). Never edit an old migration.
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const DB_NAME = "wolffit";
 
@@ -123,6 +123,12 @@ const SEED_PROGRAM_DAYS = [
                ["ex-stepup", 3, 10, 15, 60, false], ["ex-glute-bridge", 3, 12, 20, 60, false], ["ex-deadbug", 3, 8, 12, 45, false]]]
 ];
 const SEED_PROGRAM_ID = "prog-upper-lower";
+// Fresh installs get the same barbell-first layout that migration 5 gives existing phones.
+SEED_PROGRAM_DAYS.forEach((d) => {
+  const eqOf = (id) => (SEED_EXERCISES.find((r) => r[0] === id) || [])[3];
+  const swapped = d[1].map((it) => [{ "ex-floor-press": "ex-bb-floor-press", "ex-goblet": "ex-bb-front-squat", "ex-bo-row": "ex-bb-row" }[it[0]] || it[0], ...it.slice(1)]);
+  d[1] = swapped.filter((it) => eqOf(it[0]) === "barbell").concat(swapped.filter((it) => eqOf(it[0]) !== "barbell"));
+});
 
 /* WEEKLY SCHEDULE. week[0] = Monday … week[6] = Sunday; each slot holds a
    day id from the program, or null for a rest day.
@@ -334,11 +340,43 @@ const MIGRATIONS = {
     // Phase 3: starter habits (only if you have none yet).
     const st = tx.objectStore("habits");
     st.count().onsuccess = (e) => { if (!e.target.result) seedHabits().forEach((h) => st.put(h)); };
+  },
+  5(db, tx) {
+    // v4.1: barbell exercises first in every day (+ starter swaps). History untouched.
+    const exStore = tx.objectStore("exercises"), progStore = tx.objectStore("programs");
+    exStore.getAll().onsuccess = (e) => {
+      const eq = Object.fromEntries(e.target.result.map((x) => [x.id, x.equipment]));
+      progStore.openCursor().onsuccess = (ev) => {
+        const c = ev.target.result; if (!c) return;
+        c.update(groupProgram(c.value, (id) => eq[id] || EQUIP_OF[id]));
+        c.continue();
+      };
+    };
   }
-  // 5(db, tx) { … future change goes here … }
+  // 6(db, tx) { … future change goes here … }
 };
 
 /* BACKUP FILES from older versions are upgraded step by step before import. */
+/* v4.1: group by equipment so the bar is converted only once per session.
+   SWAPS: dumbbell compound -> barbell version, applied only where the day
+   still uses the ORIGINAL starter exercise (your own edits are left alone). */
+const BARBELL_SWAPS = { "ex-floor-press": "ex-bb-floor-press", "ex-goblet": "ex-bb-front-squat", "ex-bo-row": "ex-bb-row" };
+const EQUIP_OF = Object.fromEntries(SEED_EXERCISES.map((r) => [r[0], r[3]]));
+/** Barbell exercises first, everything else keeps its order (stable). */
+function barbellFirst(items, equipOf) {
+  const isBar = (it) => equipOf(it.exerciseId) === "barbell";
+  return items.filter(isBar).concat(items.filter((it) => !isBar(it)));
+}
+function groupProgram(p, equipOf) {
+  if (!p || !Array.isArray(p.days)) return p;
+  for (const d of p.days) {
+    if (!Array.isArray(d.items)) continue;
+    if (p.id === SEED_PROGRAM_ID) d.items.forEach((it) => { if (BARBELL_SWAPS[it.exerciseId]) it.exerciseId = BARBELL_SWAPS[it.exerciseId]; });
+    d.items = barbellFirst(d.items, equipOf);
+  }
+  return p;
+}
+
 const EXPORT_MIGRATIONS = {
   2(data) {
     const seed = seedRecords();
@@ -354,6 +392,11 @@ const EXPORT_MIGRATIONS = {
   },
   4(data) {
     if (!data.habits || !data.habits.length) data.habits = seedHabits();
+    return data;
+  },
+  5(data) {
+    const eq = Object.fromEntries((data.exercises || []).map((e) => [e.id, e.equipment]));
+    (data.programs || []).forEach((p) => groupProgram(p, (id) => eq[id] || EQUIP_OF[id]));
     return data;
   }
 };
@@ -1155,6 +1198,21 @@ function draftFor(idx) {
   return S.draft[idx];
 }
 
+/** Equipment switch hint: shown on the first exercise after the barbell block
+ *  ("take the bar apart now") or when a barbell lift follows dumbbell work. */
+function switchHintHTML(s, i) {
+  if (i === 0) return s.exercises[0].equipment === "barbell" ? `<div class="hint">🏋️ Barbell first: build the bar now (2 handles + connector).</div>` : "";
+  const prev = s.exercises.slice(0, i).reverse().find((x) => x.equipment !== "bodyweight");
+  const cur = s.exercises[i].equipment;
+  if (!prev || cur === "bodyweight") return "";
+  const nextBar = s.exercises.slice(i + 1).some((x) => x.equipment === "barbell");
+  if (prev.equipment === "barbell" && cur !== "barbell")
+    return `<div class="hint">🔧 Switch now: take the bar apart into dumbbells.${nextBar ? " (There's another barbell lift later. Consider moving it up.)" : " No more barbell today."}</div>`;
+  if (prev.equipment !== "barbell" && cur === "barbell")
+    return `<div class="hint">🔧 Switch: build the barbell (2 handles + connector).</div>`;
+  return "";
+}
+
 function renderActive() {
   const s = S.active;
   const e = curEx();
@@ -1185,6 +1243,7 @@ function renderActive() {
     <div class="card">
       <div class="muted small">${esc(e.muscle)} · ${EQUIP_LABEL[e.equipment]} · exercise ${s.current + 1} of ${s.exercises.length}</div>
       <h2 class="ex-name">${esc(e.name)}</h2>
+      ${switchHintHTML(s, s.current)}
       <div class="muted small">Target: ${e.sets} sets × ${e.repMin}–${e.repMax} reps · rest ${e.restSec}s · done ${doneSets}/${e.sets}</div>
       <div class="lasttime">${lastTxt}</div>
       <div class="suggest ${sug.stall ? "stall" : ""}">${sug.stall ? "⚠️ " : "→ "}${esc(sug.note)}</div>
